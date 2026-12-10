@@ -1,0 +1,144 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../app/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ShipmentStatus {
+  DRAFT
+  APPROVED
+  RATED
+  METERED
+  INVOICED
+  PAID
+  FAILED
+}
+
+enum RatedResult {
+  FULL
+  REDUCED
+  REVIEW
+}
+
+enum MeterKind {
+  FULL
+  REDUCED
+}
+
+enum AgreementStatus {
+  DRAFT
+  APPROVED
+}
+
+// Money is integer cents plus a currency code. All timestamps are UTC.
+
+model Agreement {
+  id               String          @id @default(uuid())
+  currency         String
+  fullRateCents    Int
+  reducedRateCents Int
+  shockLimitG      Float
+  tiltCounts       Boolean
+  clauses          Json // quoted clause per term
+  sourceText       String
+  status           AgreementStatus @default(DRAFT)
+  approvedAt       DateTime?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  shipments Shipment[]
+}
+
+model Customer {
+  id               String   @id @default(uuid())
+  name             String
+  stripeCustomerId String?  @unique
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  shipments Shipment[]
+}
+
+model Shipment {
+  id          String         @id @default(uuid())
+  agreementId String
+  customerId  String
+  status      ShipmentStatus @default(DRAFT)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  agreement  Agreement   @relation(fields: [agreementId], references: [id])
+  customer   Customer    @relation(fields: [customerId], references: [id])
+  readings   Reading[]
+  ratedLines RatedLine[]
+  invoice    Invoice?
+
+  @@index([agreementId])
+  @@index([customerId])
+}
+
+// Append-only: no updatedAt. The unique key starts with shipmentId, so it also serves as the shipmentId index.
+model Reading {
+  id         String   @id @default(uuid())
+  shipmentId String
+  cartonId   String
+  recordedAt DateTime
+  shockG     Float
+  tilted     Boolean
+  createdAt  DateTime @default(now())
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id])
+
+  @@unique([shipmentId, cartonId, recordedAt])
+}
+
+// The id is the Stripe meter event identifier. The unique key starts with shipmentId, so it also serves as the shipmentId index.
+model RatedLine {
+  id         String      @id @default(uuid())
+  shipmentId String
+  cartonId   String
+  result     RatedResult
+  reason     String
+  createdAt  DateTime    @default(now())
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id])
+  outbox   Outbox?
+
+  @@unique([shipmentId, cartonId])
+}
+
+model Outbox {
+  id          String    @id @default(uuid())
+  ratedLineId String    @unique
+  meter       MeterKind
+  quantity    Int       @default(1)
+  sentAt      DateTime?
+  error       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  ratedLine RatedLine @relation(fields: [ratedLineId], references: [id])
+}
+
+model Invoice {
+  id              String   @id @default(uuid())
+  shipmentId      String   @unique
+  stripeInvoiceId String   @unique
+  status          String // Stripe's invoice status
+  totalCents      Int
+  currency        String
+  hostedUrl       String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id])
+}
+
+model ProcessedEvent {
+  id            String   @id @default(uuid())
+  stripeEventId String   @unique
+  createdAt     DateTime @default(now())
+}
