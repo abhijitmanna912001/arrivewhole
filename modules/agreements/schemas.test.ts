@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApprovalBodySchema } from "./schemas.ts";
+import { AgreementIdSchema, ApprovalBodySchema } from "./schemas.ts";
 
 function body(overrides: Record<string, unknown> = {}) {
   return {
@@ -129,6 +129,19 @@ describe("ApprovalBodySchema", () => {
       "tiltCounts",
     ]) {
       expect(accepts({ [field]: undefined })).toBe(false);
+    }
+  });
+});
+
+describe("AgreementIdSchema", () => {
+  it("accepts a uuid", () => {
+    expect(
+      AgreementIdSchema.safeParse("3f2b8c1e-4d5a-4e6f-8a7b-9c0d1e2f3a4b").success,
+    ).toBe(true);
+  });
+  it("rejects anything else", () => {
+    for (const value of ["", "123", "not-a-uuid", "3f2b8c1e4d5a4e6f8a7b9c0d1e2f3a4b"]) {
+      expect(AgreementIdSchema.safeParse(value).success).toBe(false);
     }
   });
 });

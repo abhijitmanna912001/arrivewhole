@@ -27,5 +27,8 @@ export const ApprovalBodySchema = z.object({
 
 export type ApprovalBody = z.infer<typeof ApprovalBodySchema>;
 
+/** The [id] route segment. Every id is a uuid (docs/ARCHITECTURE.md). */
+export const AgreementIdSchema = z.uuid();
+
 /** The terms part of the approval body (everything resolveApproval needs). */
 export type SubmittedTerms = Omit<ApprovalBody, "customerName">;
