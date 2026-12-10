@@ -6,6 +6,7 @@ agreement > AI extraction > human approval > log upload > rating > outbox > mete
 
 ## Shipment status
 draft > approved > rated > metered > invoiced > paid | failed
+(Approval creates the shipment directly as approved; draft is not used.)
 
 ## Data model
 Source of truth: prisma/schema.prisma. Money is Int cents plus a currency String. Timestamps are UTC DateTime.
@@ -18,8 +19,8 @@ Every id is a String uuid. Every model has createdAt. Enum values are uppercase 
 - AgreementStatus: DRAFT, APPROVED
 
 ### Agreement
-- id String, currency String, fullRateCents Int, reducedRateCents Int
-- shockLimitG Float, tiltCounts Boolean, clauses Json (quoted clause per term), sourceText String
+- id String, currency String?, fullRateCents Int?, reducedRateCents Int?
+- shockLimitG Float?, tiltCounts Boolean? (null while DRAFT if unclear; always set once APPROVED), clauses Json (quoted clause per term), sourceText String
 - status AgreementStatus (default DRAFT), approvedAt DateTime?
 - createdAt DateTime, updatedAt DateTime
 - Relations: shipments Shipment[]
@@ -42,7 +43,7 @@ Every id is a String uuid. Every model has createdAt. Enum values are uppercase 
 - shockG Float, tilted Boolean
 - createdAt DateTime
 - Relations: shipment Shipment
-- Unique (shipmentId, cartonId, recordedAt). Why: uploading the same CSV twice cannot duplicate a reading. It also serves as the shipmentId index.
+- Unique (shipmentId, cartonId, recordedAt). Why: a backstop so a reading cannot be duplicated; a second upload is already rejected by the shipment status check (APPROVED to RATED). It also serves as the shipmentId index.
 
 ### RatedLine
 - id String (this id is the Stripe meter event identifier)
@@ -73,6 +74,7 @@ Every id is a String uuid. Every model has createdAt. Enum values are uppercase 
 
 ## API
 - POST /api/contracts
+- GET  /api/contracts/:id
 - POST /api/contracts/:id/approve
 - POST /api/shipments/:id/evidence
 - GET  /api/shipments/:id
