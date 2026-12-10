@@ -7,15 +7,69 @@ agreement > AI extraction > human approval > log upload > rating > outbox > mete
 ## Shipment status
 draft > approved > rated > metered > invoiced > paid | failed
 
-## Data model (first draft)
-- Agreement: id, currency, fullRateCents, reducedRateCents, shockLimitG, tiltCounts, clauses, approvedAt
-- Shipment: id, agreementId, customerId, status
-- Reading: id, shipmentId, cartonId, recordedAt, shockG, tilted   (append only)
-- RatedLine: id, shipmentId, cartonId, result (full | reduced | review), reason
-- Outbox: id, ratedLineId (unique), meter, quantity, sentAt, error
-- Customer: id, name, stripeCustomerId
-- Invoice: id, shipmentId, stripeInvoiceId (unique), status, totalCents, hostedUrl
-- ProcessedEvent: stripeEventId (unique)
+## Data model
+Source of truth: prisma/schema.prisma. Money is Int cents plus a currency String. Timestamps are UTC DateTime.
+Every id is a String uuid. Every model has createdAt. Enum values are uppercase in the schema (DRAFT, not draft).
+
+### Enums
+- ShipmentStatus: DRAFT, APPROVED, RATED, METERED, INVOICED, PAID, FAILED
+- RatedResult: FULL, REDUCED, REVIEW
+- MeterKind: FULL, REDUCED
+- AgreementStatus: DRAFT, APPROVED
+
+### Agreement
+- id String, currency String, fullRateCents Int, reducedRateCents Int
+- shockLimitG Float, tiltCounts Boolean, clauses Json (quoted clause per term), sourceText String
+- status AgreementStatus (default DRAFT), approvedAt DateTime?
+- createdAt DateTime, updatedAt DateTime
+- Relations: shipments Shipment[]
+
+### Customer
+- id String, name String, stripeCustomerId String? (unique)
+- createdAt DateTime, updatedAt DateTime
+- Relations: shipments Shipment[]
+- Unique stripeCustomerId. Why: one Stripe customer maps to one local customer. Null is allowed until the Stripe customer exists.
+
+### Shipment
+- id String, agreementId String, customerId String
+- status ShipmentStatus (default DRAFT)
+- createdAt DateTime, updatedAt DateTime
+- Relations: agreement Agreement, customer Customer, readings Reading[], ratedLines RatedLine[], invoice Invoice?
+- Indexes: agreementId, customerId
+
+### Reading (append only, no updatedAt)
+- id String, shipmentId String, cartonId String, recordedAt DateTime
+- shockG Float, tilted Boolean
+- createdAt DateTime
+- Relations: shipment Shipment
+- Unique (shipmentId, cartonId, recordedAt). Why: uploading the same CSV twice cannot duplicate a reading. It also serves as the shipmentId index.
+
+### RatedLine
+- id String (this id is the Stripe meter event identifier)
+- shipmentId String, cartonId String, result RatedResult, reason String
+- createdAt DateTime
+- Relations: shipment Shipment, outbox Outbox?
+- Unique (shipmentId, cartonId). Why: a carton is rated once per shipment, so it cannot be billed twice. It also serves as the shipmentId index.
+
+### Outbox
+- id String, ratedLineId String (unique), meter MeterKind
+- quantity Int (default 1), sentAt DateTime?, error String?
+- createdAt DateTime, updatedAt DateTime
+- Relations: ratedLine RatedLine
+- Unique ratedLineId. Why: one outbox row per rated line, so sending twice does not double the count.
+
+### Invoice
+- id String, shipmentId String (unique), stripeInvoiceId String (unique)
+- status String (Stripe's invoice status), totalCents Int, currency String, hostedUrl String?
+- createdAt DateTime, updatedAt DateTime
+- Relations: shipment Shipment
+- Unique shipmentId. Why: one invoice per shipment in the MVP.
+- Unique stripeInvoiceId. Why: one local invoice per Stripe invoice, and webhook updates look it up by this id.
+
+### ProcessedEvent
+- id String, stripeEventId String (unique)
+- createdAt DateTime
+- Unique stripeEventId. Why: each webhook event id is stored once, so duplicate deliveries are skipped.
 
 ## API
 - POST /api/contracts
