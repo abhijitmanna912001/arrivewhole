@@ -198,14 +198,16 @@ const QUOTE_AND_DASH_MAP: Readonly<Record<string, string>> = {
 /**
  * Normalises text for clause matching. Applied identically to the document
  * text and to the quoted clause: Unicode NFKC, curly quotes and en/em dashes
- * to ASCII, then whitespace runs collapsed to one space. Case is preserved.
+ * to ASCII, then ALL whitespace removed. PDF text extraction can drop the space
+ * at a line wrap ("allowa reasonable") or add one, so spaces carry no meaning
+ * for matching. Case is preserved. This is for comparison only: the quote shown
+ * to the human is the model's text, unchanged.
  */
 export function normalizeForMatch(text: string): string {
   return text
     .normalize("NFKC")
     .replace(/[\u2018-\u201F\u2010-\u2015]/g, (ch) => QUOTE_AND_DASH_MAP[ch] ?? ch)
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/\s+/g, "");
 }
 
 /** True if the clause is non-empty and appears in the document text. */

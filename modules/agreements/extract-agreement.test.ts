@@ -368,18 +368,18 @@ describe("PDF bytes sent to the model", () => {
 });
 
 describe("normalizeForMatch", () => {
-  it("collapses whitespace, newlines and non-breaking spaces", () => {
-    expect(normalizeForMatch("  a \n\n b\t\u00A0c  ")).toBe("a b c");
+  it("removes all whitespace, including newlines and non-breaking spaces", () => {
+    expect(normalizeForMatch("  a \n\n b\t\u00A0c  ")).toBe("abc");
   });
 
   it("maps curly quotes and en/em dashes to ASCII", () => {
     expect(normalizeForMatch("\u201CIt\u2019s\u201D \u2013 a \u2014 b")).toBe(
-      "\"It's\" - a - b",
+      "\"It's\"-a-b",
     );
   });
 
   it("applies NFKC (ligatures, full-width characters)", () => {
-    expect(normalizeForMatch("e\uFB03cient \uFF12\uFF10")).toBe("efficient 20");
+    expect(normalizeForMatch("e\uFB03cient \uFF12\uFF10")).toBe("efficient20");
   });
 
   it("matches a straight-quote clause against curly-quote document text", () => {
@@ -399,6 +399,109 @@ describe("normalizeForMatch", () => {
 
   it("never matches an empty clause", () => {
     expect(clauseAppearsInText("   ", "anything")).toBe(false);
+  });
+});
+
+// PDF text extraction can drop the space at a line wrap ("allowa reasonable").
+// Matching ignores all whitespace on both sides, so a correct quote still
+// verifies, while any other difference (a word, a digit) still fails.
+describe("whitespace-insensitive clause matching", () => {
+  const QUOTE = "The buyer may allow a reasonable period for inspection.";
+
+  it("verifies a quote with the space against PDF text that lost it", () => {
+    expect(
+      clauseAppearsInText(
+        "allow a reasonable",
+        "The buyer may allowa reasonable period for inspection.",
+      ),
+    ).toBe(true);
+    expect(
+      clauseAppearsInText(
+        QUOTE,
+        "The buyer may allowa reasonable period for inspection.",
+      ),
+    ).toBe(true);
+  });
+
+  it("verifies a quote that lost the space against PDF text that has it", () => {
+    expect(
+      clauseAppearsInText(
+        "allowa reasonable",
+        "The buyer may allow a reasonable period for inspection.",
+      ),
+    ).toBe(true);
+  });
+
+  it("still fails a clause that is genuinely not in the text", () => {
+    expect(
+      clauseAppearsInText(
+        "The buyer must pay within ten days.",
+        "The buyer may allowa reasonable period for inspection.",
+      ),
+    ).toBe(false);
+    // Same letters, different words: removing spaces must not make this pass.
+    expect(
+      clauseAppearsInText("allow a reasonable", "allow a reasoned period"),
+    ).toBe(false);
+  });
+
+  it("still fails when a single digit differs", () => {
+    expect(
+      clauseAppearsInText(
+        "The full rate is USD 4.00 per carton.",
+        "The full rate is USD 5.00 per carton.",
+      ),
+    ).toBe(false);
+    // Also when the PDF text has dropped its spaces.
+    expect(
+      clauseAppearsInText(
+        "The full rate is USD 4.00 per carton.",
+        "The full rate isUSD 5.00per carton.",
+      ),
+    ).toBe(false);
+  });
+
+  it("stays case-sensitive after removing whitespace", () => {
+    expect(clauseAppearsInText("Allow A Reasonable", "allowa reasonable")).toBe(
+      false,
+    );
+  });
+
+  it("verifies end to end against a real PDF that dropped a space, and keeps the quote as the model wrote it", async () => {
+    const reducedQuote = QUOTE; // has "allow a reasonable"
+    const output = goodOutput();
+    output.reducedRate.clause = reducedQuote;
+    modelReturns(output);
+
+    // What extraction produced for the PDF: the space is missing. (Keep lines
+    // short: PDF.js drops text that runs past the edge of the page.)
+    const pdf = makePdf([
+      CLAUSES.currency,
+      CLAUSES.fullRate,
+      CLAUSES.reducedRate,
+      "The buyer may allowa reasonable period for inspection.",
+      CLAUSES.shockLimitG,
+      CLAUSES.tiltCounts,
+    ]);
+    const result = await extractAgreementTerms({ kind: "pdf", bytes: pdf });
+
+    expect(result.terms.reducedRateCents.verified).toBe(true);
+    expect(result.unverifiedClauses).toEqual([]);
+    expect(result.canApprove).toBe(true);
+    // The human sees the model's quote, not the normalised comparison form.
+    expect(result.terms.reducedRateCents.clause).toBe(reducedQuote);
+    expect(result.terms.reducedRateCents.clause).toContain("allow a reasonable");
+  });
+
+  it("blocks approval end to end when one digit in the quote differs", async () => {
+    const output = goodOutput();
+    output.fullRate.clause = "The full rate is USD 4.00 per carton.";
+    modelReturns(output);
+
+    const result = await extractText(DOC_TEXT); // document says USD 2.50
+    expect(result.terms.fullRateCents.verified).toBe(false);
+    expect(result.unverifiedClauses).toEqual(["fullRateCents"]);
+    expect(result.canApprove).toBe(false);
   });
 });
 
