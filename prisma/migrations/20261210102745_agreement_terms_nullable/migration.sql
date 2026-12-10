@@ -1,0 +1,6 @@
+-- AlterTable
+ALTER TABLE "Agreement" ALTER COLUMN "currency" DROP NOT NULL,
+ALTER COLUMN "fullRateCents" DROP NOT NULL,
+ALTER COLUMN "reducedRateCents" DROP NOT NULL,
+ALTER COLUMN "shockLimitG" DROP NOT NULL,
+ALTER COLUMN "tiltCounts" DROP NOT NULL;

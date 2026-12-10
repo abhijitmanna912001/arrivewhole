@@ -37,11 +37,12 @@ enum AgreementStatus {
 
 model Agreement {
   id               String          @id @default(uuid())
-  currency         String
-  fullRateCents    Int
-  reducedRateCents Int
-  shockLimitG      Float
-  tiltCounts       Boolean
+  // null while DRAFT if the agreement is unclear; always set once APPROVED
+  currency         String?
+  fullRateCents    Int?
+  reducedRateCents Int?
+  shockLimitG      Float?
+  tiltCounts       Boolean?
   clauses          Json // quoted clause per term
   sourceText       String
   status           AgreementStatus @default(DRAFT)

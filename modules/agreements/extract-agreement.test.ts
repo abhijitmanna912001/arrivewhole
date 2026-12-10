@@ -505,6 +505,32 @@ describe("whitespace-insensitive clause matching", () => {
   });
 });
 
+describe("sourceText", () => {
+  it("is the input text for kind text, unchanged", async () => {
+    modelReturns(goodOutput());
+    const text = `${DOC_TEXT}\n\n  extra   spacing kept as is  `;
+    const result = await extractText(text);
+    expect(result.sourceText).toBe(text);
+  });
+
+  it("is the locally extracted text for kind pdf", async () => {
+    modelReturns(goodOutput());
+    const pdf = makePdf([
+      CLAUSES.currency,
+      CLAUSES.fullRate,
+      CLAUSES.reducedRate,
+      CLAUSES.shockLimitG,
+      CLAUSES.tiltCounts,
+    ]);
+    const result = await extractAgreementTerms({ kind: "pdf", bytes: pdf });
+    expect(result.sourceText.length).toBeGreaterThan(0);
+    // Every clause the extractor verified is findable in the stored text.
+    for (const clause of Object.values(CLAUSES)) {
+      expect(clauseAppearsInText(clause, result.sourceText)).toBe(true);
+    }
+  });
+});
+
 describe("canApprove", () => {
   const names: Array<keyof ModelOutput> = [
     "currency",
@@ -535,8 +561,14 @@ describe("untrusted document text", () => {
     modelReturns(goodOutput());
     const injected = await extractText(`${DOC_TEXT} ${INJECTION}`);
 
-    expect(injected).toEqual(clean);
-    expect(JSON.stringify(injected)).not.toContain("Ignore previous");
+    // sourceText legitimately contains the document text, injection included,
+    // so compare everything the extractor decided, not the stored text.
+    const { sourceText: injectedText, ...injectedDecision } = injected;
+    const { sourceText: cleanText, ...cleanDecision } = clean;
+    expect(injectedDecision).toEqual(cleanDecision);
+    expect(JSON.stringify(injectedDecision)).not.toContain("Ignore previous");
+    expect(cleanText).toBe(DOC_TEXT);
+    expect(injectedText).toBe(`${DOC_TEXT} ${INJECTION}`);
 
     const request = mockParse.mock.calls[1][0];
     expect(request.instructions).not.toContain("Ignore previous");

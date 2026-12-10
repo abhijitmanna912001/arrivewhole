@@ -119,6 +119,12 @@ export type ExtractionResult = {
   canApprove: boolean;
 };
 
+/** The extraction plus the text the clauses were checked against. */
+export type ExtractionOutcome = ExtractionResult & {
+  /** Locally extracted PDF text, or the input text. Stored in Agreement.sourceText. */
+  sourceText: string;
+};
+
 export type AgreementSource =
   | { kind: "pdf"; bytes: Uint8Array }
   | { kind: "text"; text: string };
@@ -364,7 +370,7 @@ export function validateModelOutput(
  */
 export async function extractAgreementTerms(
   source: AgreementSource,
-): Promise<ExtractionResult> {
+): Promise<ExtractionOutcome> {
   const parsed = SourceSchema.parse(source);
 
   const intro =
@@ -399,5 +405,5 @@ export async function extractAgreementTerms(
     schemaName: "agreement_terms",
   });
 
-  return validateModelOutput(output, documentText);
+  return { ...validateModelOutput(output, documentText), sourceText: documentText };
 }
