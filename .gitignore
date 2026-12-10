@@ -43,3 +43,6 @@ next-env.d.ts
 
 # Generated Prisma Client
 /app/generated
+
+# Stripe gate test state (object ids and verified webhook receipts; no secrets)
+/.stripe-gate/
