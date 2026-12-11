@@ -26,8 +26,10 @@ PostgreSQL (Neon) + Prisma, Zod, Vitest, OpenAI Responses API, Stripe Billing, V
 - Ask before adding a dependency or changing the database schema or API contract.
 - Never commit secrets or paste them into any chat. Stripe keys must be sk_test_ or rk_test_; whsec_ secrets stay on the server.
   Local CLI and deployed webhook endpoints have different signing secrets.
-- The Stripe account is shared with other teams. Prefix every product and customer name with "arrivewhole-",
-  use synthetic customers, touch only our own objects, and never change account settings, delete objects or rotate keys.
+- Each participant has their own Stripe sandbox. The demo uses Garvit's sandbox. Stripe test keys and webhook secrets stay
+  in local .env files and Vercel environment variables only, never in the repo, docs, chat or screenshots.
+  Prefix every product and customer name with "arrivewhole-", use synthetic customers, touch only our own objects,
+  and never change account settings, delete objects or rotate keys.
 - Never fake a payment, meter event or webhook.
 
 ## Next.js
