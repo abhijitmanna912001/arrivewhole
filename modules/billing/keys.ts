@@ -329,7 +329,7 @@ export function decideAfterLookup(input: {
 
 /** The exact lookup filters of section 5, so every caller matches the same way. */
 export const lookupMatchers = {
-  testClock: (customerId: string) => (clock: { name: string }) => clock.name === clockName(customerId),
+  testClock: (customerId: string) => (clock: { name: string | null }) => clock.name === clockName(customerId),
   customer: (customerId: string) => (customer: { metadata?: Record<string, string> | null }) =>
     customer.metadata?.arrivewhole_customer_id === customerId,
   shipmentObject: (shipmentId: string) => (object: { metadata?: Record<string, string> | null }) =>
