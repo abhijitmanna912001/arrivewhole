@@ -185,8 +185,12 @@ export type BillingStore = {
   claimOutboxRow(id: string, claimToken: string, meterTimestamp: Date): Promise<OutboxClaim | null>;
   /** Writes only where id, sentAt IS NULL and error = 'SENDING: <token>'. False when the claim was taken over. */
   recordSendResult(id: string, claimToken: string, result: { sentAt: Date; error: null } | { sentAt: null; error: string }): Promise<boolean>;
-  /** Section 9: only where id, sentAt IS NULL and error = the snapshot's error. */
-  adoptOutboxRow(id: string, snapshotError: string, sentAt: Date, error: string): Promise<boolean>;
+  /**
+   * Section 9: only where id, sentAt IS NULL, and error AND updatedAt equal the snapshot's.
+   * The error text alone is not enough: a row claimed again after the snapshot can fail again
+   * with the identical text (for example "UNCERTAIN: 500 "), and must not be adopted by it.
+   */
+  adoptOutboxRow(id: string, snapshot: { error: string; updatedAt: Date }, sentAt: Date, error: string): Promise<boolean>;
   /** RATED -> METERED, conditional on RATED. */
   markMetered(shipmentId: string): Promise<boolean>;
 
@@ -947,7 +951,7 @@ export async function reconcileUsage(shipmentId: string, deps: BillingDeps = def
       for (const row of before) {
         if (row.meter !== kind || row.error === null) continue;
         if (!isUnresolved(deriveOutboxState(row, now).state)) continue;
-        await deps.store.adoptOutboxRow(row.id, row.error, now, adoptedError("Stripe meter totals matched"));
+        await deps.store.adoptOutboxRow(row.id, { error: row.error, updatedAt: row.updatedAt }, now, adoptedError("Stripe meter totals matched"));
       }
     }
     if (ctx.shipment.status === "RATED" && resolution.allSentAfterAdoption) {
@@ -1482,8 +1486,11 @@ export const prismaBillingStore: BillingStore = {
     return updated.count === 1;
   },
 
-  async adoptOutboxRow(id, snapshotError, sentAt, error) {
-    const updated = await prisma.outbox.updateMany({ where: { id, sentAt: null, error: snapshotError }, data: { sentAt, error } });
+  async adoptOutboxRow(id, snapshot, sentAt, error) {
+    const updated = await prisma.outbox.updateMany({
+      where: { id, sentAt: null, error: snapshot.error, updatedAt: snapshot.updatedAt },
+      data: { sentAt, error },
+    });
     return updated.count === 1;
   },
 
