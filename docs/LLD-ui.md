@@ -6,7 +6,8 @@ Sources: `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN.md`, `
 `docs/LLD-billing.md` section 17 (BillingPanel boundary only), the five route files under `app/api/contracts` and
 `app/api/shipments`, and, for exact messages and shapes, `modules/agreements/upload.ts`, `modules/agreements/schemas.ts`,
 `modules/agreements/mappers.ts`, `modules/evidence/upload.ts`, `modules/evidence/mappers.ts` and
-`modules/evidence/rate-carton.ts`. Test locations follow `vitest.config.mts`. Next.js 16 behaviour is taken from
+`modules/evidence/rate-carton.ts`, `modules/evidence/service.ts` and `app/api/shipments/[id]/evidence/route.ts`. Access
+control facts come from `lib/access.ts`, `proxy.ts` and `docs/LLD-billing.md` section 16. Test locations follow `vitest.config.mts`. Next.js 16 behaviour is taken from
 `node_modules/next/dist/docs` (page, layout, `use client`, `useRouter`, proxy).
 
 ## 1. Rules for every screen
@@ -14,9 +15,10 @@ Sources: `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN.md`, `
 - Layering: a page shows data and collects input. It calls the API routes with `fetch` and never imports a service,
   `lib/db` or Prisma. No business rules in components: approval rules, rating and validation ranges stay in the API,
   and the UI shows the API's messages.
-- Money arrives as integer cents and is formatted only at display time with `formatCents` from `@/lib/utils`.
-  `formatCents` throws a `RangeError` for anything that is not a safe integer, so the UI checks
-  `Number.isSafeInteger(value)` first and shows "Amount not available" otherwise.
+- Money arrives as integer cents and is formatted only at display time. `formatCents` from `@/lib/utils` throws a
+  `RangeError` for anything that is not a safe integer, so components never call it directly. They call
+  `formatAmount(value: unknown): string` from `lib/display-amounts.ts`, which checks `Number.isSafeInteger(value)` and
+  only then calls `formatCents`. On failure it returns "Amount unavailable" and never throws into the page.
 - Times arrive as ISO 8601 UTC strings and are shown in UTC with the suffix "UTC"
   (`Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" })`).
 - Simulated data is labelled with `<SimulatedBadge />`: once in the top bar, next to the customer name field and the
@@ -87,10 +89,18 @@ hidden text "completed"; later steps use `text-ink-muted`. State is never shown 
 - The raw id is not validated in the browser. The API answers 400 "The id must be a UUID." and the UI shows it.
 - Navigation after success uses `useRouter().push` from `next/navigation`, with the id from the API response passed
   through `encodeURIComponent`.
-- A small helper, `lib/fetch-api.ts` (new, client-safe, no server imports), wraps `fetch` and returns one of:
-  `{ kind: "ok", status, body }`, `{ kind: "access", status }` for 401, 403 and 503 (section 10),
-  `{ kind: "error", status, body }` for other non-2xx responses (body parsed as JSON when possible, else null), or
-  `{ kind: "network" }` when `fetch` throws.
+- A small helper, `lib/fetch-api.ts` (new, client-safe, no server imports), wraps `fetch` and returns one of four
+  results. The body is parsed as JSON when possible, else null. `code` is the body's `code` when it is a string, else
+  null. `message` is the body's `error` when it is a string, else null.
+  - `{ kind: "ok", status, body }` for 2xx.
+  - `{ kind: "access", status, code, message }` for an access problem: only a 401, 403 or 503 whose `code` is
+    `AUTH_REQUIRED`, `ORIGIN_REJECTED` or `AUTH_NOT_CONFIGURED` (section 10).
+  - `{ kind: "error", status, code, message, body }` for every other non-2xx response, including a 401, 403 or 503
+    without one of those codes. For example, 503 `STRIPE_UNCERTAIN` from the billing APIs is a normal error. `body` is
+    kept because some errors carry more than `error` (the approve 422 `problems`, the evidence 422 `rows`).
+  - `{ kind: "network" }` when `fetch` throws.
+- No call is retried automatically after an access problem. A mutation (any POST) in particular is never repeated
+  without a new click by the user.
 - Response types: the UI uses `import type` of the exported view types (`CreateResponse` and `AgreementView` from
   `modules/agreements/mappers.ts`, `UploadResponse` and `ShipmentView` from `modules/evidence/mappers.ts`), so the shapes
   cannot drift.
@@ -107,7 +117,8 @@ Messages common to every call:
 | `fetch` throws (offline, DNS, aborted by the network) | Could not reach ArriveWhole | Check your connection and try again. |
 | 500 `{ "error": "Internal error." }` | Something went wrong | Internal error. Try again later. |
 | Non-2xx with no JSON `error` string | Something went wrong | The server answered with HTTP {status}. Try again later. |
-| 401, 403, 503 | Access problem | See section 10. |
+| `kind: "access"` (401, 403 or 503 with an access code) | Access problem | See section 10. |
+| 401, 403 or 503 without an access code | Something went wrong | The `error` string when present, else "The server answered with HTTP {status}. Try again later." |
 | A status the route never returns | Something went wrong | The server answered with HTTP {status}. Try again later. |
 
 ## 5. Screen 1: `/` upload agreement
@@ -198,7 +209,7 @@ Five rows, in this order, one `TermRow` each:
 | Key | Label | Value display | Input when a person enters it |
 |---|---|---|---|
 | `currency` | Currency | The code as text, mono | `Input`, trimmed, sent as typed |
-| `fullRateCents` | Full rate (description "per carton") | `formatCents(value)` when the currency term's value is `"USD"`; otherwise `{value} cents ({code})` | `Input inputMode="decimal"` in US dollars, converted with `parseUsdToCents` |
+| `fullRateCents` | Full rate (description "per carton") | `formatAmount(value)` when the currency term's value is `"USD"`; otherwise `{value} cents ({code})` | `Input inputMode="decimal"` in US dollars, converted with `parseUsdToCents` |
 | `reducedRateCents` | Reduced rate (description "per carton") | Same as full rate | Same as full rate |
 | `shockLimitG` | Shock limit | `{value} g`, mono | `Input inputMode="decimal"`, unit "g" |
 | `tiltCounts` | Tilt rule | "Tilt counts toward the reduced rate" (`true`) or "Tilt does not count" (`false`) | Native radio buttons in a `fieldset` (see below) |
@@ -384,7 +395,7 @@ clauses once in the "Rules applied" block. No tilt timestamp is shown (the API d
 ### Summary
 
 Customer name as plain text with `<SimulatedBadge />`, "Full rate per carton" and "Reduced rate per
-carton" from `rates` via `formatCents`, and a link "View agreement" to `/agreements/{agreementId}`. The page does not
+carton" from `rates` via `formatAmount`, and a link "View agreement" to `/agreements/{agreementId}`. The page does not
 show the raw shipment status; payment status belongs to BillingPanel (FR8).
 
 ### Evidence section
@@ -445,8 +456,9 @@ All 422 `error` texts. Nothing is saved for any of them.
 | `evidence/mappers.ts` | `{n} carton_id value(s) are longer than 200 characters. Shorten them and upload the file again. Nothing was saved.` |
 | `evidence/mappers.ts` | `The file has no cartons to rate. Nothing was saved.` |
 
-The `parse-evidence-csv.ts` texts reach the client as the 422 `error` according to `docs/LLD-agreements-evidence.md`
-section 4; `modules/evidence/service.ts`, which passes them on, was not read for this document.
+Verified in `modules/evidence/service.ts`: the `decodeCsv` error, the parser's `fileError` and the
+`checkParsedEvidence` error (with its `rows`) are each returned unchanged as `INVALID_FILE`, and the evidence route
+answers `INVALID_FILE` with 422 `{ error }` or `{ error, rows }`. So every text above reaches the client word for word.
 
 ### Results section
 
@@ -460,11 +472,11 @@ Count cards (`ResultCounts`): four `Card`s, each with the label as `CardTitle` a
 |---|---|---|
 | Full | `counts.full` | Cartons at the full rate |
 | Reduced | `counts.reduced` | Cartons at the reduced rate |
-| Review | `counts.review` | Not billed until a person reviews them |
+| Review | `counts.review` | Excluded from the current invoice. Needs human follow-up outside this version. |
 | Rejected rows | `rejectedRows.length` right after a 201; "Not available after reload" when the page was loaded from GET | CSV rows, not cartons |
 
 Expected subtotal: one line under the cards, "Expected subtotal (not an invoice amount)":
-`counts.full × rates.fullRateCents + counts.reduced × rates.reducedRateCents`, formatted with `formatCents`, with the
+`counts.full × rates.fullRateCents + counts.reduced × rates.reducedRateCents`, formatted with `formatAmount`, with the
 breakdown "Full {n} × {rate}, Reduced {n} × {rate}". REVIEW cartons add nothing. The text under it says "The invoice
 amount comes from Stripe and is shown only in Billing." It is hidden, with "Expected subtotal not available", when the
 currency is not `"USD"`, a rate is null, or the result is not a safe integer.
@@ -474,7 +486,7 @@ carton table. A `Card` with `CardTitle` "Rules applied" and three entries in thi
 
 | Entry | Value | Clause |
 |---|---|---|
-| Reduced rate | `formatCents(terms.reducedRateCents.value)`, mono | `terms.reducedRateCents.clause` |
+| Reduced rate | `formatAmount(terms.reducedRateCents.value)`, mono | `terms.reducedRateCents.clause` |
 | Shock limit | `{terms.shockLimitG.value} g`, mono | `terms.shockLimitG.clause` |
 | Tilt rule | "Tilt counts toward the reduced rate" or "Tilt does not count" | `terms.tiltCounts.clause` |
 
@@ -498,13 +510,19 @@ Carton table (`CartonTable`), from `cartons` in the 201 body or the GET body:
 | Carton | `cartonId`, `font-mono` |
 | Result | `Badge` `full` "Full", `reduced` "Reduced" or `review` "Review" |
 | Reason | `reason`, as returned |
-| Amount (right-aligned, mono) | FULL: `formatCents(rates.fullRateCents)`; REDUCED: `formatCents(rates.reducedRateCents)`; REVIEW: "Not billed" |
+| Amount (right-aligned, mono) | FULL: `formatAmount(rates.fullRateCents)`; REDUCED: `formatAmount(rates.reducedRateCents)`; REVIEW: "Not billed" |
 
 REVIEW rows use `<TableRow className="bg-highlight">`. Caption: "Rated cartons ({n}). Amounts are the per-carton rates
 from the approved agreement, not invoice lines." The amount mapping is display only and lives in
 `lib/display-amounts.ts`: `cartonAmountCents(result, rates)` returns the full rate for FULL, the reduced rate for
 REDUCED and null for REVIEW; `expectedSubtotalCents(counts, rates)` returns the sum above. Both return null when a
-needed rate is null or the result is not a safe integer. Tests in `lib/display-amounts.test.ts`.
+needed rate is null or the result is not a safe integer. Every amount shown goes through `formatAmount` (section 1),
+so a value that is not a safe integer shows "Amount unavailable" in its cell and the page keeps rendering. Tests in
+`lib/display-amounts.test.ts` cover `formatAmount` with a safe integer, a fraction, `NaN`, `Infinity`, a value above
+`Number.MAX_SAFE_INTEGER`, null and a string, and check that none of them throws.
+
+When the table has at least one REVIEW row, a note under it says "Review: Excluded from the current invoice. Needs
+human follow-up outside this version."
 
 Rejected rows, right after a 201 when `rejectedRows` is not empty: an `Alert` (default variant) titled "Some rows were
 rejected" with "These rows were not used. Their cartons are rated Review and are not billed.", then
@@ -605,25 +623,58 @@ New files:
 | `components/shipments/carton-table.tsx` | Shared | `/shipments/[id]` | Rated cartons |
 | `components/shipments/rejected-rows-table.tsx` | Shared | `/shipments/[id]` | Rejected rows |
 | `lib/usd-input.ts` + `lib/usd-input.test.ts` | Pure | `/agreements/[id]` | `parseUsdToCents` |
-| `lib/display-amounts.ts` + `lib/display-amounts.test.ts` | Pure | `/shipments/[id]` | `cartonAmountCents`, `expectedSubtotalCents` |
+| `lib/display-amounts.ts` + `lib/display-amounts.test.ts` | Pure | `/agreements/[id]`, `/shipments/[id]` | `formatAmount`, `cartonAmountCents`, `expectedSubtotalCents` |
 
 Pages: `app/page.tsx` (replaced), `app/agreements/[id]/page.tsx` and `app/shipments/[id]/page.tsx` (new).
 
 ## 10. Access control
 
-In deployed environments a proxy (planned, not in the repository yet) can answer 401, 403 or 503 for every page and API
-route. Local development has no proxy and stays open. None of the five routes above returns 401, 403 or 503 itself.
+Source: `lib/access.ts`, `proxy.ts` and `docs/LLD-billing.md` section 16. One shared HTTP Basic credential; no login
+UI and no roles.
 
-- Page loads: the proxy answers before the app renders, so the browser shows whatever the proxy returns. The app
-  cannot show its own message for that response.
-- Client `fetch` calls: `lib/fetch-api.ts` returns `kind: "access"` and the screen shows `ApiErrorAlert` with the title
-  "Access problem" and no API body:
+When it applies: only in a deployed environment, meaning `APP_DEPLOYED` or `VERCEL` is set to a non-empty value. Local
+`next dev` and `next start` stay open. (A local env file pulled with `vercel env pull` contains `VERCEL="1"` and turns
+protection on locally.)
 
-| Status | Description |
+Where it runs: `proxy.ts` runs on every path except `/_next/static/…` (the only matcher exclusion), so pages,
+`/_next/image` and files from `public/` are protected too. Exempt, by exact method and path only: `GET /api/health`,
+`POST /api/webhooks/stripe` and `GET` or `HEAD /favicon.ico`. In addition, each of the five routes this UI calls
+(`POST /api/contracts`, `GET /api/contracts/:id`, `POST /api/contracts/:id/approve`, `GET /api/shipments/:id`,
+`POST /api/shipments/:id/evidence`) calls `requireAccess(request)` first, before any other work.
+
+Denials are JSON `{ "error": string, "code": string }` with `Cache-Control: no-store`:
+
+| Status | `code` | `error` | Extra header | When |
+|---|---|---|---|---|
+| 401 | `AUTH_REQUIRED` | `Authentication required.` | `WWW-Authenticate: Basic realm="ArriveWhole", charset="UTF-8"` (only this denial has it) | Missing, malformed or wrong credential |
+| 403 | `ORIGIN_REJECTED` | `Request origin not allowed.` | None | A POST, PUT, PATCH or DELETE whose `Origin` header is present and not a trusted origin (checked after authentication) |
+| 503 | `AUTH_NOT_CONFIGURED` | `Access control is not configured.` | None | Deployed, but the credential or `APP_BASE_URL` is missing or invalid (fails closed) |
+
+Browser behaviour:
+
+- Page loads: the proxy answers before the app renders. On a 401 the browser shows its own sign-in dialog; if the
+  user cancels, it shows the JSON body. A 403 or 503 page load shows the JSON body. The app cannot show its own
+  message for any of these.
+- After sign-in, the browser sends the credential automatically on same-origin `fetch` calls, so client components
+  add no `Authorization` header and never handle the credential.
+- A same-origin `fetch` that gets a 401 with `WWW-Authenticate` can itself make the browser show the sign-in dialog.
+  Whether the screen then sees the 401 depends on the browser and the user's choice, so the UI must not depend on
+  seeing it. It shows the message below when it does, and otherwise just waits on the pending request.
+- Server-side `fetch` to our own URL carries no credential and would get 401 in a deployment. Pages never do this
+  (they fetch nothing, section 4).
+- There is no logout. The browser keeps the credential until it is closed or its saved credentials are cleared.
+
+Client `fetch` calls: when `lib/fetch-api.ts` returns `kind: "access"` (section 4), the screen shows `ApiErrorAlert`
+with the title "Access problem" and a description chosen by `code`, not the API `error` text:
+
+| `code` | Description |
 |---|---|
-| 401 | Sign in required. Reload the page to sign in again. |
-| 403 | Request blocked. |
-| 503 | ArriveWhole is not available right now. Try again later. |
+| `AUTH_REQUIRED` | Sign in required. Reload the page to sign in again. |
+| `ORIGIN_REJECTED` | Request blocked. |
+| `AUTH_NOT_CONFIGURED` | ArriveWhole is not available right now. Try again later. |
+
+A 401, 403 or 503 without one of these codes is a normal error (section 4). Nothing is retried automatically after an
+access problem: a failed POST stays failed until the user clicks again, and its form keeps every value.
 
 This applies to every call: `POST /api/contracts` on `/`, GET and approve on `/agreements/[id]`, the shipment GET and
 evidence upload on `/shipments/[id]`. The agreement GET for the clause block on `/shipments/[id]` shows the same text
@@ -694,18 +745,17 @@ Numbers are kept from earlier review rounds so references stay stable.
   (section 8).
 - Q11, customer name on the agreement page: decided. The approved read-only view does not show it; it links to
   `/shipments/{shipmentId}`, which shows the customer name (section 6).
+- Q4, pass-through of parser messages: resolved by reading `modules/evidence/service.ts`. The decode, parser and
+  check errors are returned unchanged as `INVALID_FILE`, and the route answers 422 `{ error }` or `{ error, rows }`
+  (section 7).
+- Q7, proxy behaviour: resolved from `lib/access.ts` and `proxy.ts`. Denials are JSON `{ error, code }` with
+  `Cache-Control: no-store`; only the 401 sends `WWW-Authenticate`; the matcher excludes only `/_next/static/…`; the
+  five routes also call `requireAccess` first (section 10).
 
 ### Still open
 
 1. Persisting rejected rows. GET `/api/shipments/:id` does not return them, so they are lost on reload. Keeping them
    would be an API and schema change. Not proposed now.
-4. Pass-through of parser messages. The file-level texts in section 7 come from `parse-evidence-csv.ts`; that they
-   reach the client unchanged as the 422 `error` is taken from `docs/LLD-agreements-evidence.md`, because
-   `modules/evidence/service.ts` was not read.
-7. Proxy behaviour, under review in PR #2 and to be updated later: the body format of 401, 403 and 503 (JSON
-   `{ error }`, plain text or HTML), whether 401 sends `WWW-Authenticate` and so triggers the browser's sign-in prompt,
-   and whether its matcher excludes `_next/static`, `_next/image` and `public/` assets (the Next.js docs note a proxy
-   without a matcher runs on every request).
 8. Size limits before the route. If the hosting platform rejects a large body before the route runs, the 413 body may
    not be JSON. The UI falls back to the route's own message. Whether this can happen under 4 MB plus multipart
    overhead is not confirmed. Note: the 4 MB PDF cap (`MAX_UPLOAD_BYTES`, with a 64 KiB multipart allowance in the

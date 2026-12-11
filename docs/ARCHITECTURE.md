@@ -97,8 +97,10 @@ Proposed, not built yet. Detail: docs/LLD-ui.md.
   ("Rules applied") above the carton table, because the per-carton reason does not contain a clause. No API change.
 - Billing slot: app/shipments/[id]/page.tsx (Abhijit) mounts <BillingPanel shipmentId={id} /> (Garvit) under a "Billing"
   heading. BillingPanel takes only shipmentId and calls its own routes.
-- Access: in deployed environments a proxy can answer 401, 403 or 503 for any page or API route; client fetch calls
-  show "Access problem". Local development stays open.
+- Access: in deployed environments proxy.ts (and requireAccess, called first in the five agreement and evidence routes) can answer 401, 403 or 503 with
+  JSON { error, code } for any page or API route except GET /api/health, POST /api/webhooks/stripe and
+  GET or HEAD /favicon.ico. Client fetch calls show "Access problem" only for the codes AUTH_REQUIRED, ORIGIN_REJECTED
+  and AUTH_NOT_CONFIGURED. Local development stays open.
 
 ## Handoff
 Abhijit's code writes Outbox rows. Garvit's code reads unsent rows and sends them to Stripe.
