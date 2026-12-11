@@ -63,12 +63,31 @@ describe("ApprovalBodySchema", () => {
   });
 
   describe("currency", () => {
-    it.each(["usd", "Usd", "US", "USDD", "U1D", "", " USD", "US$"])(
+    it("accepts USD", () => {
+      expect(accepts({ currency: "USD" })).toBe(true);
+    });
+
+    it.each(["EUR", "GBP", "CAD", "usd", "Usd", "US", "USDD", "U1D", "", " USD", "US$", 840, null])(
       "rejects %j",
       (value) => {
         expect(accepts({ currency: value })).toBe(false);
       },
     );
+
+    it("explains that only USD can be approved", () => {
+      const result = ApprovalBodySchema.safeParse(body({ currency: "EUR" }));
+      expect(result.success).toBe(false);
+      expect(result.error?.issues).toHaveLength(1);
+      expect(result.error?.issues[0].path).toEqual(["currency"]);
+      expect(result.error?.issues[0].message).toBe(
+        "Only USD agreements can be approved in this version.",
+      );
+    });
+
+    it("says the currency is required when it is missing", () => {
+      const result = ApprovalBodySchema.safeParse(body({ currency: undefined }));
+      expect(result.error?.issues[0].message).toBe("Currency is required.");
+    });
   });
 
   describe.each(["fullRateCents", "reducedRateCents"])("%s", (field) => {
