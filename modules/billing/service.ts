@@ -11,6 +11,7 @@
 // create only when section 6.3 allows it, with a deterministic key and
 // immutable parameters, then a compare-and-set write. No transaction is held
 // open across a Stripe call.
+import { randomUUID } from "node:crypto";
 import { prisma } from "@/lib/db";
 import * as stripeAdapter from "@/lib/stripe";
 import { classifyStripeError, isStripeSdkError } from "@/lib/stripe-safety";
@@ -23,16 +24,31 @@ import {
   checkProduct,
 } from "./demo-pricing.ts";
 import { buildBillingView, type BillingView, type ShipmentStatus } from "./billing-view.ts";
-import { shipmentAgeProblem, toUnixSeconds } from "./clock-targets.ts";
+import { checkPeriod, meterTimestampFor, shipmentAgeProblem, storedPeriod, toUnixSeconds, type Period } from "./clock-targets.ts";
 import {
   checkoutSessionCreate,
   customerCreate,
   decideAfterLookup,
   lookupMatchers,
+  meterEventSend,
   resolveLookup,
+  subscriptionCreate,
   testClockCreate,
 } from "./keys.ts";
-import type { OutboxRow } from "./outbox-state.ts";
+import { ceilToMinute, floorToMinute } from "./meter-events.ts";
+import {
+  adoptedError,
+  claimValues,
+  deriveOutboxState,
+  isUnresolved,
+  meterCounts,
+  rejectedOrDuplicateError,
+  sendEligibility,
+  summarizeOutbox,
+  uncertainError,
+  type OutboxRow,
+} from "./outbox-state.ts";
+import { resolveUsage } from "./usage-resolution.ts";
 
 /** Section 6.3: an open session with 2 minutes or less left is expired before a new one. */
 export const SESSION_MIN_REMAINING_SECONDS = 120;
@@ -59,6 +75,11 @@ export type StripePort = Pick<
   | "retrieveCheckoutSessionWithSetupIntent"
   | "retrieveCustomerOrNull"
   | "setCustomerDefaultPaymentMethod"
+  | "listSubscriptionsForCustomer"
+  | "createMeteredSubscription"
+  | "retrieveSubscription"
+  | "createMeterEvent"
+  | "sumMeterUsage"
 >;
 
 export type BillingContext = {
@@ -113,17 +134,45 @@ export type BillingStore = {
   /** Record the event id only. False if it was already recorded. */
   recordEventOnly(stripeEventId: string): Promise<boolean>;
   findShipmentIdBySubscription(stripeSubscriptionId: string): Promise<string | null>;
+
+  // Usage (R6)
+  setSubscription(shipmentId: string, stripeSubscriptionId: string): Promise<CasResult>;
+  /** Stores both bounds once, only while both are null. */
+  setBillingPeriod(shipmentId: string, start: Date, end: Date): Promise<CasResult>;
+  listOutboxRows(shipmentId: string): Promise<OutboxRecord[]>;
+  /**
+   * Section 8 step 4 claim (one conditional UPDATE). Null when 0 rows matched.
+   * `firstAttempt` is true when this claim set firstAttemptAt.
+   */
+  claimOutboxRow(id: string, claimToken: string, meterTimestamp: Date): Promise<OutboxClaim | null>;
+  /** Writes only where id, sentAt IS NULL and error = 'SENDING: <token>'. False when the claim was taken over. */
+  recordSendResult(id: string, claimToken: string, result: { sentAt: Date; error: null } | { sentAt: null; error: string }): Promise<boolean>;
+  /** Section 9: only where id, sentAt IS NULL and error = the snapshot's error. */
+  adoptOutboxRow(id: string, snapshotError: string, sentAt: Date, error: string): Promise<boolean>;
+  /** RATED -> METERED, conditional on RATED. */
+  markMetered(shipmentId: string): Promise<boolean>;
 };
+
+export type OutboxRecord = OutboxRow & { id: string; ratedLineId: string };
+export type OutboxClaim = { claimedAt: Date; firstAttempt: boolean; meterTimestamp: Date };
 
 export type BillingDeps = {
   store: BillingStore;
   stripe: StripePort;
   now: () => Date;
   env: Readonly<Record<string, string | undefined>>;
+  /** A fresh random UUID per claim (section 8). Defaults to crypto.randomUUID. */
+  newToken?: () => string;
 };
 
 export function defaultBillingDeps(): BillingDeps {
-  return { store: prismaBillingStore, stripe: stripeAdapter, now: () => new Date(), env: process.env };
+  return {
+    store: prismaBillingStore,
+    stripe: stripeAdapter,
+    now: () => new Date(),
+    env: process.env,
+    newToken: () => randomUUID(),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +184,11 @@ export type ManualReviewReason =
   | "TOO_MANY_OBJECTS"
   | "AMBIGUOUS_OBJECTS"
   | "CUSTOMER_WINDOW_EXPIRED"
+  | "SUBSCRIPTION_WINDOW_EXPIRED"
+  | "SUBSCRIPTION_REJECTED"
+  | "STALE_SUBMISSIONS"
+  | "USAGE_OVERCOUNT"
+  | "USAGE_NOT_AGGREGATED"
   | "IDEMPOTENCY_CONFLICT";
 
 export type BillingFailure =
@@ -142,7 +196,13 @@ export type BillingFailure =
   | {
       ok: false;
       status: 409;
-      code: "INVALID_STATE" | "NOTHING_TO_BILL" | "CARD_ALREADY_SAVED" | "CONCURRENT_REQUEST" | "SIMULATED_TIME_REQUIRED";
+      code:
+        | "INVALID_STATE"
+        | "NOTHING_TO_BILL"
+        | "CARD_ALREADY_SAVED"
+        | "CARD_NOT_SAVED"
+        | "CONCURRENT_REQUEST"
+        | "SIMULATED_TIME_REQUIRED";
       error: string;
     }
   | { ok: false; status: 409; code: "MANUAL_REVIEW_REQUIRED"; reason: ManualReviewReason; error: string }
@@ -231,12 +291,15 @@ export async function getBillingView(shipmentId: string, deps: BillingDeps = def
 // Live pricing (section 1 locked decision; section 7 step 2)
 // ---------------------------------------------------------------------------
 
-export type LivePricing = { ok: true; priceIds: { full: string; reduced: string } } | { ok: false; problems: string[] };
+export type LivePricing =
+  | { ok: true; priceIds: { full: string; reduced: string }; meterIds: { full: string; reduced: string } }
+  | { ok: false; problems: string[] };
 
 /** Read-only: the two meters, products and prices must match DEMO_PRICES exactly. */
 export async function checkLivePricing(stripe: StripePort): Promise<LivePricing> {
   const problems: string[] = [];
   const priceIds: Partial<Record<"full" | "reduced", string>> = {};
+  const meterIds: Partial<Record<"full" | "reduced", string>> = {};
   const meters = await stripe.listAllMeters();
   for (const kind of BILLABLE_KINDS) {
     const spec = DEMO_PRICES[kind];
@@ -260,9 +323,16 @@ export async function checkLivePricing(stripe: StripePort): Promise<LivePricing>
     const priceProblems = checkPrice(spec, prices[0], { meterId: matching[0].id, productId: product.id });
     problems.push(...meterProblems, ...productProblems, ...priceProblems);
     priceIds[kind === "FULL" ? "full" : "reduced"] = prices[0].id;
+    meterIds[kind === "FULL" ? "full" : "reduced"] = matching[0].id;
   }
-  if (problems.length > 0 || !priceIds.full || !priceIds.reduced) return { ok: false, problems };
-  return { ok: true, priceIds: { full: priceIds.full, reduced: priceIds.reduced } };
+  if (problems.length > 0 || !priceIds.full || !priceIds.reduced || !meterIds.full || !meterIds.reduced) {
+    return { ok: false, problems };
+  }
+  return {
+    ok: true,
+    priceIds: { full: priceIds.full, reduced: priceIds.reduced },
+    meterIds: { full: meterIds.full, reduced: meterIds.reduced },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -507,8 +577,336 @@ export async function applyCheckoutCompleted(
 }
 
 // ---------------------------------------------------------------------------
+// Usage (R6): send-usage (section 8) and reconcile-usage (section 9)
+// ---------------------------------------------------------------------------
+
+/** Section 8: at most 25 meter events and a 20-second budget per call. */
+export const MAX_EVENTS_PER_CALL = 25;
+export const SEND_BUDGET_MS = 20_000;
+
+type UsageCounts = { total: number; sent: number; pending: number; unresolved: number; stale: number };
+
+export type SendUsageResult =
+  | { ok: true; status: 200; body: { status: ShipmentStatus; counts: UsageCounts; done: boolean; retryAfterSeconds?: number } }
+  | BillingFailure;
+
+export type ReconcileUsageResult =
+  | {
+      ok: true;
+      status: 200;
+      body:
+        | { state: "MATCH" | "RESOLVED"; local: { full: number; reduced: number }; stripe: { full: number; reduced: number } }
+        | { state: "PENDING" | "SEND_AVAILABLE"; retryAfterSeconds?: number };
+    }
+  | BillingFailure;
+
+function usageCounts(rows: readonly OutboxRow[], now: Date): UsageCounts {
+  const summary = summarizeOutbox(rows, now);
+  if (summary.FULL.inconsistent + summary.REDUCED.inconsistent > 0) {
+    throw new Error("An Outbox row is in an undefined state.");
+  }
+  const full = meterCounts(summary.FULL);
+  const reduced = meterCounts(summary.REDUCED);
+  return {
+    total: summary.FULL.total + summary.REDUCED.total,
+    sent: full.S + reduced.S,
+    pending: full.P + reduced.P,
+    unresolved: full.U + reduced.U,
+    stale: summary.FULL.stale + summary.REDUCED.stale,
+  };
+}
+
+/**
+ * Section 7 step 3: every money-bearing step uses only the stored canonical
+ * customer and re-checks, by lookup, that it is still the only customer on the
+ * clock with this customer's metadata.
+ */
+async function assertCanonicalCustomer(context: BillingContext, deps: BillingDeps): Promise<string> {
+  const stored = context.customer.stripeCustomerId;
+  const clock = context.customer.stripeTestClockId;
+  if (!stored || !clock) throw new Error("A saved card without a stored Stripe customer and clock is inconsistent.");
+  const matches = (await deps.stripe.listCustomersOnTestClock(clock)).filter(lookupMatchers.customer(context.customer.id));
+  const lookup = resolveLookup(matches);
+  if (lookup.kind !== "ONE" || lookup.id !== stored) {
+    throw manualReview("AMBIGUOUS_OBJECTS", "The stored customer is not the only matching customer on the clock.");
+  }
+  return stored;
+}
+
+type SubscriptionLike = {
+  id: string;
+  customer: string | { id: string };
+  metadata?: Record<string, string> | null;
+  items: { data: { current_period_start: number; current_period_end: number }[] };
+};
+
+/** Section 8 step 2: the subscription (sections 6.1 and 6.3), then the period, stored once. */
+async function ensureSubscriptionAndPeriod(
+  context: BillingContext,
+  stripeCustomerId: string,
+  priceIds: { full: string; reduced: string },
+  now: Date,
+  deps: BillingDeps,
+): Promise<Period> {
+  const shipmentId = context.shipment.id;
+  let subscriptionId = context.shipment.stripeSubscriptionId;
+  if (!subscriptionId) {
+    const matches = (await deps.stripe.listSubscriptionsForCustomer(stripeCustomerId)).filter(lookupMatchers.shipmentObject(shipmentId));
+    const decision = decideAfterLookup({
+      object: "SUBSCRIPTION",
+      lookup: resolveLookup(matches),
+      now,
+      windowAnchor: context.customer.paymentMethodSavedAt,
+    });
+    if (decision.kind === "ADOPT") {
+      subscriptionId = decision.id;
+    } else if (decision.kind === "CREATE") {
+      const create = subscriptionCreate({ shipmentId, stripeCustomerId, priceIds });
+      try {
+        subscriptionId = (await deps.stripe.createMeteredSubscription(create.params, { idempotencyKey: create.idempotencyKey })).id;
+      } catch (error) {
+        // Section 6.2: a rejected subscription create needs manual review.
+        if (isStripeSdkError(error) && classifyStripeError(error).kind === "REJECTED") {
+          throw manualReview("SUBSCRIPTION_REJECTED", "Stripe rejected the subscription.");
+        }
+        throw error;
+      }
+    } else {
+      throw manualReview(decision.reason === "SUBSCRIPTION_WINDOW_EXPIRED" ? "SUBSCRIPTION_WINDOW_EXPIRED" : "AMBIGUOUS_OBJECTS", "The subscription cannot be created or adopted safely.");
+    }
+    await storeOnce(await deps.store.setSubscription(shipmentId, subscriptionId), "subscription");
+  }
+
+  if (context.shipment.billingPeriodStart !== null || context.shipment.billingPeriodEnd !== null) {
+    const period = storedPeriod(context.shipment.billingPeriodStart, context.shipment.billingPeriodEnd);
+    if (!period.ok) throw new Error(`The stored billing period is invalid: ${period.problem}`);
+    return period.value;
+  }
+
+  const subscription = (await deps.stripe.retrieveSubscription(subscriptionId)) as unknown as SubscriptionLike;
+  const customer = typeof subscription.customer === "string" ? subscription.customer : subscription.customer.id;
+  if (customer !== stripeCustomerId || subscription.metadata?.arrivewhole_shipment_id !== shipmentId) {
+    throw manualReview("AMBIGUOUS_OBJECTS", "The stored subscription does not belong to this shipment's customer.");
+  }
+  const starts = new Set(subscription.items.data.map((item) => item.current_period_start));
+  const ends = new Set(subscription.items.data.map((item) => item.current_period_end));
+  if (subscription.items.data.length === 0 || starts.size !== 1 || ends.size !== 1) {
+    throw new Error("The subscription items do not share one service period.");
+  }
+  const period = checkPeriod({ start: [...starts][0], end: [...ends][0] });
+  if (!period.ok) throw new Error(`The subscription period is invalid: ${period.problem}`);
+  const stored = await deps.store.setBillingPeriod(shipmentId, new Date(period.value.start * 1000), new Date(period.value.end * 1000));
+  await storeOnce(stored, "billing period");
+  return period.value;
+}
+
+async function usagePreconditions(context: BillingContext | null, deps: BillingDeps, allowed: readonly ShipmentStatus[]): Promise<BillingFailure | null> {
+  if (!context) return { ok: false, status: 404, code: "NOT_FOUND", error: "Shipment not found." };
+  if (deps.env.BILLING_SIMULATED_TIME !== "true") {
+    return { ok: false, status: 409, code: "SIMULATED_TIME_REQUIRED", error: "Billing needs simulated time (BILLING_SIMULATED_TIME=true)." };
+  }
+  if (!allowed.includes(context.shipment.status)) {
+    return { ok: false, status: 409, code: "INVALID_STATE", error: `The shipment is ${context.shipment.status}.` };
+  }
+  if (context.outbox.length === 0) return { ok: false, status: 409, code: "NOTHING_TO_BILL", error: "No billable cartons: nothing is billed." };
+  if (context.customer.paymentMethodSavedAt === null) return { ok: false, status: 409, code: "CARD_NOT_SAVED", error: "No card is saved yet." };
+  if (context.customer.shipmentCount !== 1) {
+    return manualReview("CUSTOMER_HAS_SEVERAL_SHIPMENTS", "The customer has more than one shipment.").failure;
+  }
+  const agreementPricing = checkAgreementMatchesDemoPricing(context.agreement);
+  if (!agreementPricing.ok) {
+    return { ok: false, status: 422, code: "PRICING_MISMATCH", error: "The agreement does not match the sandbox prices.", problems: agreementPricing.problems };
+  }
+  return null;
+}
+
+async function livePricingOrStop(deps: BillingDeps) {
+  const live = await checkLivePricing(deps.stripe);
+  if (!live.ok) {
+    throw new Stop({ ok: false, status: 422, code: "PRICING_MISMATCH", error: "The Stripe meters or prices do not match.", problems: live.problems });
+  }
+  return live;
+}
+
+/**
+ * POST /api/shipments/:id/send-usage (section 8). Bounded: at most 25 events
+ * and 20 seconds per call. Each row is claimed with a unique token, sent with
+ * identifier = RatedLine.id and the stored meterTimestamp, and its result is
+ * written only under the exact claim. Stale and REJECTED_OR_DUPLICATE rows are
+ * never resent; firstAttemptAt and meterTimestamp are never reset.
+ */
+export async function sendUsage(shipmentId: string, deps: BillingDeps = defaultBillingDeps()): Promise<SendUsageResult> {
+  const started = deps.now();
+  const context = await deps.store.loadContext(shipmentId);
+  if (context?.shipment.status === "METERED") {
+    return { ok: true, status: 200, body: { status: "METERED", counts: usageCounts(context.outbox, started), done: true } };
+  }
+  const blocked = await usagePreconditions(context, deps, ["RATED"]);
+  if (blocked) return blocked;
+  const ctx = context as BillingContext;
+  const newToken = deps.newToken ?? (() => randomUUID());
+
+  return guarded(async () => {
+    const live = await livePricingOrStop(deps);
+    const stripeCustomerId = await assertCanonicalCustomer(ctx, deps);
+    const period = await ensureSubscriptionAndPeriod(ctx, stripeCustomerId, live.priceIds, started, deps);
+    const periodMeterTimestamp = meterTimestampFor(period);
+    const meterTimestamp = new Date(periodMeterTimestamp * 1000);
+
+    const rows = await deps.store.listOutboxRows(shipmentId);
+    const candidates = rows.filter((row) => sendEligibility(row, started).eligible).slice(0, MAX_EVENTS_PER_CALL);
+    let uncertain = false;
+    let budgetLeft = true;
+    for (const row of candidates) {
+      if (deps.now().getTime() - started.getTime() >= SEND_BUDGET_MS) {
+        budgetLeft = false;
+        break;
+      }
+      const token = newToken();
+      // Refuses a stored meterTimestamp that differs from the period's (never overwritten).
+      claimValues({ row, claimedAt: started, periodMeterTimestamp, claimToken: token });
+      const claim = await deps.store.claimOutboxRow(row.id, token, meterTimestamp);
+      if (!claim) continue; // another request holds it, or it is no longer eligible
+      if (claim.meterTimestamp.getTime() !== meterTimestamp.getTime()) {
+        throw new Error("The claimed row's meterTimestamp differs from the period's.");
+      }
+      const send = meterEventSend({
+        ratedLineId: row.ratedLineId,
+        meter: row.meter,
+        stripeCustomerId,
+        meterTimestamp: claim.meterTimestamp,
+        attempt: claim.firstAttempt ? { kind: "FIRST" } : { kind: "RE_ATTEMPT", claimedAt: claim.claimedAt },
+      });
+      try {
+        await deps.stripe.createMeterEvent(send.params, { idempotencyKey: send.idempotencyKey });
+        await deps.store.recordSendResult(row.id, token, { sentAt: deps.now(), error: null });
+      } catch (error) {
+        if (!isStripeSdkError(error)) throw error;
+        const failure = classifyStripeError(error);
+        if (failure.kind === "AUTH") throw error; // configuration: record nothing; the claim expires into UNCERTAIN
+        if (failure.kind === "UNCERTAIN") {
+          await deps.store.recordSendResult(row.id, token, { sentAt: null, error: uncertainError(`${failure.httpStatus ?? "no response"} ${failure.code ?? ""}`) });
+          uncertain = true;
+          break;
+        }
+        // Any 4xx (REJECTED, IDEMPOTENCY_CONFLICT, NOT_FOUND): never resent automatically.
+        await deps.store.recordSendResult(row.id, token, { sentAt: null, error: rejectedOrDuplicateError(failure.code ?? String(failure.httpStatus ?? "4xx")) });
+      }
+    }
+
+    const after = await deps.store.listOutboxRows(shipmentId);
+    const now = deps.now();
+    const counts = usageCounts(after, now);
+    let status: ShipmentStatus = "RATED";
+    if (counts.sent === counts.total && (await deps.store.markMetered(shipmentId))) status = "METERED";
+    if (uncertain) return stripeFailure({ type: "StripeConnectionError", message: "uncertain" });
+    const done = status === "METERED";
+    const moreEligible = after.some((row) => sendEligibility(row, now).eligible);
+    const activeClaims = after.some((row) => {
+      const derived = deriveOutboxState(row, now);
+      return derived.state === "SENDING";
+    });
+    const retryAfterSeconds = done ? undefined : moreEligible || !budgetLeft ? 2 : activeClaims ? 15 : undefined;
+    return { ok: true as const, status: 200 as const, body: { status, counts, done, ...(retryAfterSeconds ? { retryAfterSeconds } : {}) } };
+  });
+}
+
+function sameSnapshot(a: readonly OutboxRecord[], b: readonly OutboxRecord[]): boolean {
+  if (a.length !== b.length) return false;
+  const key = (row: OutboxRecord) =>
+    `${row.id}|${row.sentAt?.getTime() ?? "-"}|${row.error ?? "-"}|${row.updatedAt.getTime()}`;
+  const left = new Set(a.map(key));
+  return b.every((row) => left.has(key(row)));
+}
+
+/**
+ * POST /api/shipments/:id/reconcile-usage (section 9). One check per call; it
+ * never waits, never sends a meter event, never creates an invoice and never
+ * advances the clock. Adoption touches only rows from the snapshot read before
+ * asking Stripe, each conditional on its snapshot error.
+ */
+export async function reconcileUsage(shipmentId: string, deps: BillingDeps = defaultBillingDeps()): Promise<ReconcileUsageResult> {
+  const context = await deps.store.loadContext(shipmentId);
+  const blocked = await usagePreconditions(context, deps, ["RATED", "METERED"]);
+  if (blocked) return blocked;
+  const ctx = context as BillingContext;
+  if (!ctx.shipment.stripeSubscriptionId) {
+    return { ok: false, status: 409, code: "INVALID_STATE", error: "Usage cannot be reconciled before the subscription exists." };
+  }
+  const period = storedPeriod(ctx.shipment.billingPeriodStart, ctx.shipment.billingPeriodEnd);
+  if (!period.ok) return { ok: false, status: 409, code: "INVALID_STATE", error: period.problem };
+
+  return guarded(async () => {
+    const live = await livePricingOrStop(deps);
+    const stripeCustomerId = await assertCanonicalCustomer(ctx, deps);
+
+    const before = await deps.store.listOutboxRows(shipmentId);
+    const window = { startTime: floorToMinute(period.value.start), endTime: ceilToMinute(period.value.end) };
+    const totals = {
+      FULL: await deps.stripe.sumMeterUsage({ meterId: live.meterIds.full, customerId: stripeCustomerId, ...window }),
+      REDUCED: await deps.stripe.sumMeterUsage({ meterId: live.meterIds.reduced, customerId: stripeCustomerId, ...window }),
+    };
+    const after = await deps.store.listOutboxRows(shipmentId);
+    const now = deps.now();
+    const resolution = resolveUsage({
+      summary: summarizeOutbox(before, now),
+      totals,
+      snapshotUnchanged: sameSnapshot(before, after),
+      now,
+    });
+
+    for (const kind of BILLABLE_KINDS) {
+      if (!resolution.adopt[kind]) continue;
+      for (const row of before) {
+        if (row.meter !== kind || row.error === null) continue;
+        if (!isUnresolved(deriveOutboxState(row, now).state)) continue;
+        await deps.store.adoptOutboxRow(row.id, row.error, now, adoptedError("Stripe meter totals matched"));
+      }
+    }
+    if (ctx.shipment.status === "RATED" && resolution.allSentAfterAdoption) {
+      const latest = await deps.store.listOutboxRows(shipmentId);
+      const counts = usageCounts(latest, now);
+      if (counts.sent === counts.total) await deps.store.markMetered(shipmentId);
+    }
+
+    switch (resolution.state) {
+      case "MATCH":
+      case "RESOLVED":
+        return {
+          ok: true as const,
+          status: 200 as const,
+          body: {
+            state: resolution.state,
+            local: {
+              full: resolution.meters.FULL.S + (resolution.adopt.FULL ? resolution.meters.FULL.U : 0),
+              reduced: resolution.meters.REDUCED.S + (resolution.adopt.REDUCED ? resolution.meters.REDUCED.U : 0),
+            },
+            stripe: { full: totals.FULL, reduced: totals.REDUCED },
+          },
+        };
+      case "PENDING":
+      case "SEND_AVAILABLE":
+        return {
+          ok: true as const,
+          status: 200 as const,
+          body: { state: resolution.state, ...(resolution.retryAfterSeconds ? { retryAfterSeconds: resolution.retryAfterSeconds } : {}) },
+        };
+      case "MANUAL_REVIEW_REQUIRED":
+        throw manualReview(resolution.reason ?? "STALE_SUBMISSIONS", "Usage needs manual review.");
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Prisma store
 // ---------------------------------------------------------------------------
+
+/** Raw query timestamps: a Date, or a string without a zone that is UTC. */
+function utcDate(value: unknown): Date {
+  if (value instanceof Date) return value;
+  if (typeof value === "string") return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value.replace(" ", "T")}Z`);
+  throw new Error("Unexpected timestamp value from the database.");
+}
 
 async function casCustomerField(
   customerId: string,
@@ -617,5 +1015,73 @@ export const prismaBillingStore: BillingStore = {
   async findShipmentIdBySubscription(stripeSubscriptionId) {
     const row = await prisma.shipment.findUnique({ where: { stripeSubscriptionId }, select: { id: true } });
     return row?.id ?? null;
+  },
+
+  async setSubscription(shipmentId, stripeSubscriptionId) {
+    const updated = await prisma.shipment.updateMany({
+      where: { id: shipmentId, stripeSubscriptionId: null },
+      data: { stripeSubscriptionId },
+    });
+    if (updated.count === 1) return "SET";
+    const row = await prisma.shipment.findUnique({ where: { id: shipmentId }, select: { stripeSubscriptionId: true } });
+    return row?.stripeSubscriptionId === stripeSubscriptionId ? "SAME" : "DIFFERENT";
+  },
+
+  async setBillingPeriod(shipmentId, start, end) {
+    const updated = await prisma.shipment.updateMany({
+      where: { id: shipmentId, billingPeriodStart: null, billingPeriodEnd: null },
+      data: { billingPeriodStart: start, billingPeriodEnd: end },
+    });
+    if (updated.count === 1) return "SET";
+    const row = await prisma.shipment.findUnique({ where: { id: shipmentId }, select: { billingPeriodStart: true, billingPeriodEnd: true } });
+    return row?.billingPeriodStart?.getTime() === start.getTime() && row?.billingPeriodEnd?.getTime() === end.getTime() ? "SAME" : "DIFFERENT";
+  },
+
+  async listOutboxRows(shipmentId) {
+    return prisma.outbox.findMany({
+      where: { ratedLine: { shipmentId } },
+      select: { id: true, ratedLineId: true, meter: true, sentAt: true, firstAttemptAt: true, meterTimestamp: true, error: true, updatedAt: true },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+  },
+
+  async claimOutboxRow(id, claimToken, meterTimestamp) {
+    // Section 8 step 4, one conditional UPDATE. now() is taken in UTC to match
+    // the UTC values Prisma writes. firstAttemptAt and meterTimestamp are only
+    // filled from null (COALESCE) and never reset. firstAttemptAt equals the
+    // new updatedAt exactly when this claim set it, so that marks a first attempt.
+    const rows = await prisma.$queryRaw<{ firstAttemptAt: unknown; meterTimestamp: unknown; updatedAt: unknown }[]>`
+      UPDATE "Outbox"
+         SET "error" = ${`SENDING: ${claimToken}`},
+             "updatedAt" = (now() AT TIME ZONE 'UTC'),
+             "meterTimestamp" = COALESCE("meterTimestamp", ${meterTimestamp}::timestamp(3)),
+             "firstAttemptAt" = COALESCE("firstAttemptAt", (now() AT TIME ZONE 'UTC'))
+       WHERE "id" = ${id} AND "sentAt" IS NULL
+         AND ("firstAttemptAt" IS NULL OR "firstAttemptAt" > (now() AT TIME ZONE 'UTC') - interval '23 hours')
+         AND ("error" IS NULL OR "error" LIKE 'UNCERTAIN:%'
+              OR ("error" LIKE 'SENDING:%' AND "updatedAt" < (now() AT TIME ZONE 'UTC') - interval '90 seconds'))
+      RETURNING "firstAttemptAt", "meterTimestamp", "updatedAt"`;
+    if (rows.length !== 1) return null;
+    const firstAttemptAt = utcDate(rows[0].firstAttemptAt);
+    const claimedAt = utcDate(rows[0].updatedAt);
+    return { claimedAt, firstAttempt: firstAttemptAt.getTime() === claimedAt.getTime(), meterTimestamp: utcDate(rows[0].meterTimestamp) };
+  },
+
+  async recordSendResult(id, claimToken, result) {
+    const updated = await prisma.outbox.updateMany({
+      where: { id, sentAt: null, error: `SENDING: ${claimToken}` },
+      data: { sentAt: result.sentAt, error: result.error },
+    });
+    return updated.count === 1;
+  },
+
+  async adoptOutboxRow(id, snapshotError, sentAt, error) {
+    const updated = await prisma.outbox.updateMany({ where: { id, sentAt: null, error: snapshotError }, data: { sentAt, error } });
+    return updated.count === 1;
+  },
+
+  async markMetered(shipmentId) {
+    const updated = await prisma.shipment.updateMany({ where: { id: shipmentId, status: "RATED" }, data: { status: "METERED" } });
+    return updated.count === 1;
   },
 };

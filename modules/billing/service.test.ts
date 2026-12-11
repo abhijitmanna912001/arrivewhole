@@ -79,6 +79,18 @@ function fakeStore(ctx: BillingContext | null, stored: Stored) {
       return fresh;
     },
     findShipmentIdBySubscription: async () => null,
+    // Usage methods are exercised in usage.test.ts.
+    setSubscription: async () => {
+      throw new Error("not used in checkout tests");
+    },
+    setBillingPeriod: async () => {
+      throw new Error("not used in checkout tests");
+    },
+    listOutboxRows: async () => [],
+    claimOutboxRow: async () => null,
+    recordSendResult: async () => false,
+    adoptOutboxRow: async () => false,
+    markMetered: async () => false,
   };
   return store;
 }
