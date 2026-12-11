@@ -237,15 +237,25 @@ export async function setCustomerDefaultPaymentMethod(
 // Card setup (Checkout in setup mode)
 // ---------------------------------------------------------------------------
 
+/**
+ * Hosted Checkout in setup mode. The application passes `expiresAt`
+ * (docs/LLD-billing.md section 5: windowStart + 3600, built by
+ * modules/billing/keys.ts) so every request in one 30-minute window is
+ * identical; the gate omits it and gets Stripe's default expiry.
+ */
 export async function createCardSetupCheckoutSession(
   params: {
     customerId: string;
     successUrl: string;
     cancelUrl: string;
     metadata: Record<string, string>;
+    expiresAt?: number;
   },
   options: CreateOptions,
 ): Promise<StripeCheckoutSession> {
+  if (params.expiresAt !== undefined && (!Number.isSafeInteger(params.expiresAt) || params.expiresAt <= 0)) {
+    throw new Error("expiresAt must be whole Unix seconds.");
+  }
   return getClient().checkout.sessions.create(
     {
       mode: "setup",
@@ -257,9 +267,29 @@ export async function createCardSetupCheckoutSession(
       cancel_url: params.cancelUrl,
       metadata: params.metadata,
       setup_intent_data: { metadata: params.metadata },
+      ...(params.expiresAt !== undefined ? { expires_at: params.expiresAt } : {}),
     },
     requestOptions(options),
   );
+}
+
+/**
+ * Every Checkout Session of the customer, all statuses (section 6.3 lookup:
+ * the caller matches metadata.arrivewhole_shipment_id). Paged to the
+ * collect() limit; more than that refuses rather than guesses.
+ */
+export async function listCheckoutSessionsForCustomer(customerId: string): Promise<StripeCheckoutSession[]> {
+  return collect(getClient().checkout.sessions.list({ customer: customerId, limit: 100 }));
+}
+
+/**
+ * Expires an open session (section 6.3: an open session with 2 minutes or less
+ * left is expired before a new one is created). Expiring is not a create and
+ * cannot charge; a session that already completed or expired makes Stripe
+ * answer with an error, which the caller classifies and re-reads.
+ */
+export async function expireCheckoutSession(id: string): Promise<StripeCheckoutSession> {
+  return getClient().checkout.sessions.expire(id);
 }
 
 export async function retrieveCheckoutSessionWithSetupIntent(
