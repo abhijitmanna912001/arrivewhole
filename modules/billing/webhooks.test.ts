@@ -8,15 +8,17 @@ vi.mock("@/lib/stripe", () => ({}));
 
 import { handleStripeWebhook, type WebhookDeps } from "@/modules/billing/webhooks";
 import type { BillingStore, StripePort } from "@/modules/billing/service";
+import type { InvoiceEventInput } from "@/modules/invoices/service";
 
 const SECRET = ["whsec", "syntheticwebhooktest"].join("_");
 const SHIPMENT = "22222222-2222-4222-8222-222222222222";
 
 type Event = { id: string; type: string; livemode: boolean; data: { object: { id?: unknown } } };
 
-function setup(opts: { event?: Partial<Event>; processed?: boolean; subscriptionShipment?: string | null; env?: Record<string, string | undefined>; failRetrieve?: boolean } = {}) {
+function setup(opts: { event?: Partial<Event>; processed?: boolean; subscriptionShipment?: string | null; env?: Record<string, string | undefined>; failRetrieve?: boolean; invoiceCustomer?: string } = {}) {
   const event: Event = { id: "evt_synthetic", type: "checkout.session.completed", livemode: false, data: { object: { id: "cs_synthetic" } }, ...opts.event };
   const recorded: string[] = [];
+  const applied: InvoiceEventInput[] = [];
   const sessionRetrieved: string[] = [];
   const store = {
     isEventProcessed: async () => opts.processed ?? false,
@@ -43,9 +45,23 @@ function setup(opts: { event?: Partial<Event>; processed?: boolean; subscription
       if (signature !== "valid") throw new Error("bad signature");
       return event;
     },
-    retrieveInvoice: async (id) => ({ id, parent: { subscription_details: { subscription: "sub_synthetic" } } }),
+    retrieveInvoice: (async (id: string) => ({
+      id, customer: opts.invoiceCustomer ?? "cus_ours", parent: { subscription_details: { subscription: "sub_synthetic" } },
+      billing_reason: "subscription_cycle", status: "paid", currency: "usd", subtotal: 2500, total: 2500, amount_due: 2500,
+      amount_paid: 2500, amount_remaining: 0, attempt_count: 1, automatically_finalizes_at: null, hosted_invoice_url: null,
+    })) as unknown as WebhookDeps["retrieveInvoice"],
+    listInvoiceLines: async () => [],
+    loadInvoiceEventContext: async (shipmentId) => ({
+      shipmentId, shipmentStatus: "INVOICED", stripeCustomerId: "cus_ours",
+      localInvoice: { stripeInvoiceId: "in_synthetic", status: "open", totalCents: 2500 },
+      expected: { stripeCustomerId: "cus_ours", stripeSubscriptionId: "sub_synthetic", period: { start: 1, end: 2 }, counts: { full: 5, reduced: 2 }, priceIds: { full: "price_f", reduced: "price_r" } },
+    }),
+    applyInvoiceEvent: async (input) => {
+      applied.push(input);
+      return { status: 200, body: { received: true } };
+    },
   };
-  return { deps, recorded, sessionRetrieved };
+  return { deps, recorded, sessionRetrieved, applied };
 }
 
 describe("handleStripeWebhook", () => {
@@ -89,10 +105,21 @@ describe("handleStripeWebhook", () => {
     expect(recorded).toHaveLength(0);
   });
 
-  it("before R7, an invoice event for our shipment is not acknowledged (503) and not recorded", async () => {
-    const { deps, recorded } = setup({ event: { type: "invoice.paid", data: { object: { id: "in_synthetic" } } }, subscriptionShipment: SHIPMENT });
-    expect(await handleStripeWebhook("{}", "valid", deps)).toMatchObject({ status: 503, body: { code: "INVOICE_NOT_RECONCILED" } });
-    expect(recorded).toHaveLength(0);
+  it("an invoice event for our shipment and customer goes to the invoices service with the retrieved invoice", async () => {
+    const { deps, applied } = setup({ event: { type: "invoice.paid", data: { object: { id: "in_synthetic" } } }, subscriptionShipment: SHIPMENT });
+    expect((await handleStripeWebhook("{}", "valid", deps)).status).toBe(200);
+    expect(applied).toHaveLength(1);
+    expect(applied[0]).toMatchObject({
+      event: { id: "evt_synthetic", type: "invoice.paid" },
+      shipmentId: SHIPMENT,
+      retrieved: { invoice: { id: "in_synthetic", customer: "cus_ours", subscriptionId: "sub_synthetic", status: "paid" } },
+    });
+  });
+
+  it("our subscription but another customer is not ours: acknowledged, not applied", async () => {
+    const { deps, applied } = setup({ event: { type: "invoice.paid", data: { object: { id: "in_synthetic" } } }, subscriptionShipment: SHIPMENT, invoiceCustomer: "cus_other" });
+    expect(await handleStripeWebhook("{}", "valid", deps)).toEqual({ status: 200, body: { received: true } });
+    expect(applied).toHaveLength(0);
   });
 
   it("a Stripe failure while processing answers 500 so Stripe retries", async () => {

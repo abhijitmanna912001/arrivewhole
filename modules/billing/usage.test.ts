@@ -141,6 +141,10 @@ const store: BillingStore = {
     w.status = "METERED";
     return true;
   },
+  createInvoiceRow: async () => {
+    throw new Error("not used in usage tests");
+  },
+  updateInvoiceForward: async () => undefined,
 };
 
 const meter = (kind: "FULL" | "REDUCED") => ({

@@ -24,9 +24,20 @@ import {
   checkProduct,
 } from "./demo-pricing.ts";
 import { buildBillingView, type BillingView, type ShipmentStatus } from "./billing-view.ts";
-import { checkPeriod, meterTimestampFor, shipmentAgeProblem, storedPeriod, toUnixSeconds, type Period } from "./clock-targets.ts";
+import {
+  checkPeriod,
+  clockTargets,
+  decideClockAdvance,
+  meterTimestampFor,
+  shipmentAgeProblem,
+  storedPeriod,
+  toUnixSeconds,
+  type Period,
+} from "./clock-targets.ts";
 import {
   checkoutSessionCreate,
+  closeClockAdvance,
+  collectClockAdvance,
   customerCreate,
   decideAfterLookup,
   lookupMatchers,
@@ -49,6 +60,17 @@ import {
   type OutboxRow,
 } from "./outbox-state.ts";
 import { resolveUsage } from "./usage-resolution.ts";
+import { compareUsage } from "./reconcile.ts";
+import {
+  checkInvoiceContent,
+  checkPreCollection,
+  decideCollect,
+  forwardInvoiceStatus,
+  selectCycleInvoice,
+  type InvoiceExpectation,
+  type LocalInvoiceRow,
+} from "../invoices/invoice-checks.ts";
+import { toListedInvoice, toRetrievedInvoice, toRetrievedLine } from "../invoices/snapshots.ts";
 
 /** Section 6.3: an open session with 2 minutes or less left is expired before a new one. */
 export const SESSION_MIN_REMAINING_SECONDS = 120;
@@ -80,6 +102,10 @@ export type StripePort = Pick<
   | "retrieveSubscription"
   | "createMeterEvent"
   | "sumMeterUsage"
+  | "advanceTestClock"
+  | "listInvoicesForCustomer"
+  | "retrieveInvoice"
+  | "listInvoiceLines"
 >;
 
 export type BillingContext = {
@@ -103,6 +129,7 @@ export type BillingContext = {
   rated: { full: number; reduced: number; review: number };
   outbox: OutboxRow[];
   invoice: {
+    stripeInvoiceId: string;
     status: string;
     totalCents: number;
     amountPaidCents: number | null;
@@ -110,6 +137,16 @@ export type BillingContext = {
     hostedUrl: string | null;
     reconciledAt: Date | null;
   } | null;
+};
+
+export type NewInvoiceRow = {
+  shipmentId: string;
+  stripeInvoiceId: string;
+  status: string;
+  totalCents: number;
+  amountRemainingCents: number;
+  hostedUrl: string | null;
+  reconciledAt: Date;
 };
 
 /** SET: written now. SAME: already this value. DIFFERENT: another value is stored. */
@@ -151,6 +188,17 @@ export type BillingStore = {
   adoptOutboxRow(id: string, snapshotError: string, sentAt: Date, error: string): Promise<boolean>;
   /** RATED -> METERED, conditional on RATED. */
   markMetered(shipmentId: string): Promise<boolean>;
+
+  // Invoice (R7)
+  /**
+   * Section 10 step 7, one transaction: insert the reconciled Invoice row
+   * (skipDuplicates on the unique shipmentId and stripeInvoiceId), then
+   * METERED -> INVOICED. Returns the stored stripeInvoiceId (this one, or the
+   * one another request stored first).
+   */
+  createInvoiceRow(row: NewInvoiceRow): Promise<{ stripeInvoiceId: string }>;
+  /** Forward-only status (never to paid) and hostedUrl, on the row with this Stripe id. */
+  updateInvoiceForward(stripeInvoiceId: string, status: string | null, hostedUrl: string | null): Promise<void>;
 };
 
 export type OutboxRecord = OutboxRow & { id: string; ratedLineId: string };
@@ -189,6 +237,10 @@ export type ManualReviewReason =
   | "STALE_SUBMISSIONS"
   | "USAGE_OVERCOUNT"
   | "USAGE_NOT_AGGREGATED"
+  | "UNEXPECTED_INVOICE"
+  | "INVOICE_MISMATCH"
+  | "CLOCK_FAILED"
+  | "CLOCK_REFUSED"
   | "IDEMPOTENCY_CONFLICT";
 
 export type BillingFailure =
@@ -898,6 +950,313 @@ export async function reconcileUsage(shipmentId: string, deps: BillingDeps = def
 }
 
 // ---------------------------------------------------------------------------
+// Invoice (R7): close-period (section 10) and collect (section 11)
+// ---------------------------------------------------------------------------
+
+export const RETRY_WAITING_FOR_USAGE_SECONDS = 15;
+export const RETRY_ADVANCING_SECONDS = 5;
+export const RETRY_WAITING_FOR_INVOICE_SECONDS = 5;
+
+type InvoiceSummary = {
+  stripeInvoiceId: string;
+  status: string;
+  totalCents: number;
+  amountPaidCents: number | null;
+  amountRemainingCents: number | null;
+  hostedUrl: string | null;
+  reconciledAt: string | null;
+};
+
+export type ClosePeriodResult =
+  | { ok: true; status: 200; body: { state: "INVOICE_RECONCILED"; invoice: InvoiceSummary } }
+  | { ok: true; status: 202; body: { state: "WAITING_FOR_USAGE" | "ADVANCING" | "WAITING_FOR_INVOICE"; retryAfterSeconds: number } }
+  | BillingFailure;
+
+export type CollectResult =
+  | { ok: true; status: 200; body: { state: "AWAITING_PAYMENT_WEBHOOK" | "PAID" | "FAILED" } }
+  | { ok: true; status: 202; body: { state: "ADVANCING"; retryAfterSeconds: number } }
+  | BillingFailure;
+
+function sentCounts(rows: readonly OutboxRow[], now: Date): { full: number; reduced: number } {
+  const summary = summarizeOutbox(rows, now);
+  return { full: meterCounts(summary.FULL).S, reduced: meterCounts(summary.REDUCED).S };
+}
+
+async function invoicePreconditions(context: BillingContext | null, deps: BillingDeps): Promise<BillingFailure | null> {
+  if (!context) return { ok: false, status: 404, code: "NOT_FOUND", error: "Shipment not found." };
+  if (deps.env.BILLING_SIMULATED_TIME !== "true") {
+    return { ok: false, status: 409, code: "SIMULATED_TIME_REQUIRED", error: "Billing needs simulated time (BILLING_SIMULATED_TIME=true)." };
+  }
+  if (context.customer.paymentMethodSavedAt === null || !context.customer.stripeCustomerId || !context.customer.stripeTestClockId) {
+    return { ok: false, status: 409, code: "INVALID_STATE", error: "No card or Stripe customer is stored yet." };
+  }
+  if (!context.shipment.stripeSubscriptionId) return { ok: false, status: 409, code: "INVALID_STATE", error: "No subscription is stored yet." };
+  const period = storedPeriod(context.shipment.billingPeriodStart, context.shipment.billingPeriodEnd);
+  if (!period.ok) return { ok: false, status: 409, code: "INVALID_STATE", error: period.problem };
+  if (context.customer.shipmentCount !== 1) {
+    return manualReview("CUSTOMER_HAS_SEVERAL_SHIPMENTS", "The customer has more than one shipment.").failure;
+  }
+  return null;
+}
+
+function invoiceSummary(row: NonNullable<BillingContext["invoice"]>): InvoiceSummary {
+  return { ...row, reconciledAt: row.reconciledAt ? row.reconciledAt.toISOString() : null };
+}
+
+/** The clock step shared by close and collect (section 12 safeguards through decideClockAdvance). */
+async function advanceClockTo(
+  context: BillingContext,
+  target: number,
+  key: string,
+  deps: BillingDeps,
+): Promise<"AT_TARGET" | "ADVANCING"> {
+  const clockId = context.customer.stripeTestClockId as string;
+  const clock = await deps.stripe.retrieveTestClock(clockId);
+  const decision = decideClockAdvance({
+    simulatedTime: deps.env.BILLING_SIMULATED_TIME === "true",
+    clock: { id: clock.id, name: clock.name ?? "", status: clock.status, frozen_time: clock.frozen_time },
+    expected: { clockId, customerId: context.customer.id },
+    target,
+  });
+  switch (decision.kind) {
+    case "AT_TARGET":
+      return "AT_TARGET";
+    case "ADVANCING":
+      return "ADVANCING";
+    case "CLOCK_FAILED":
+      throw manualReview("CLOCK_FAILED", "The test clock reported internal_failure.");
+    case "REFUSED":
+      throw manualReview("CLOCK_REFUSED", `The clock was not advanced: ${decision.problem}`);
+    case "ADVANCE":
+      try {
+        await deps.stripe.advanceTestClock(clockId, decision.target, { idempotencyKey: key });
+      } catch (error) {
+        // Section 6.2: a rejected clock advance needs manual review.
+        if (isStripeSdkError(error) && classifyStripeError(error).kind === "REJECTED") {
+          throw manualReview("CLOCK_REFUSED", "Stripe rejected the clock advance.");
+        }
+        throw error;
+      }
+      return "ADVANCING";
+  }
+}
+
+/**
+ * POST /api/shipments/:id/close-period (section 10). Resumable. The only code
+ * that creates an Invoice row, and only after the live usage check and both
+ * groups of invoice checks pass.
+ */
+export async function closePeriod(shipmentId: string, deps: BillingDeps = defaultBillingDeps()): Promise<ClosePeriodResult> {
+  const context = await deps.store.loadContext(shipmentId);
+  if (context?.invoice) {
+    // Step 1: the row exists; re-check its identity against Stripe.
+    const existing = context.invoice;
+    const blocked = await invoicePreconditions(context, deps);
+    if (blocked) return blocked;
+    return guarded(async () => {
+      const live = await livePricingOrStop(deps);
+      const period = storedPeriod(context.shipment.billingPeriodStart, context.shipment.billingPeriodEnd);
+      if (!period.ok) throw new Error(period.problem);
+      const invoice = toRetrievedInvoice(await deps.stripe.retrieveInvoice(existing.stripeInvoiceId));
+      const lines = (await deps.stripe.listInvoiceLines(existing.stripeInvoiceId)).map(toRetrievedLine);
+      const problems = checkInvoiceContent(invoice, lines, {
+        stripeCustomerId: context.customer.stripeCustomerId as string,
+        stripeSubscriptionId: context.shipment.stripeSubscriptionId as string,
+        period: period.value,
+        counts: sentCounts(context.outbox, deps.now()),
+        priceIds: live.priceIds,
+        stripeInvoiceId: existing.stripeInvoiceId,
+        totalCents: existing.totalCents,
+      });
+      if (problems.length > 0) throw manualReview("INVOICE_MISMATCH", "The reconciled invoice no longer matches.");
+      return { ok: true as const, status: 200 as const, body: { state: "INVOICE_RECONCILED" as const, invoice: invoiceSummary(existing) } };
+    });
+  }
+
+  const blocked = await invoicePreconditions(context, deps);
+  if (blocked) return blocked;
+  const ctx = context as BillingContext;
+  if (ctx.shipment.status !== "METERED") {
+    return { ok: false, status: 409, code: "INVALID_STATE", error: `The shipment is ${ctx.shipment.status}; close-period needs METERED.` };
+  }
+  const period = storedPeriod(ctx.shipment.billingPeriodStart, ctx.shipment.billingPeriodEnd);
+  if (!period.ok) return { ok: false, status: 409, code: "INVALID_STATE", error: period.problem };
+
+  return guarded(async () => {
+    const live = await livePricingOrStop(deps);
+    const stripeCustomerId = await assertCanonicalCustomer(ctx, deps);
+    const subscriptionId = ctx.shipment.stripeSubscriptionId as string;
+    const now = deps.now();
+
+    // Step 3: live usage check, every call (no stored flag).
+    const local = sentCounts(ctx.outbox, now);
+    const window = { startTime: floorToMinute(period.value.start), endTime: ceilToMinute(period.value.end) };
+    const stripeTotals = {
+      full: await deps.stripe.sumMeterUsage({ meterId: live.meterIds.full, customerId: stripeCustomerId, ...window }),
+      reduced: await deps.stripe.sumMeterUsage({ meterId: live.meterIds.reduced, customerId: stripeCustomerId, ...window }),
+    };
+    const usage = compareUsage(local, stripeTotals);
+    if (usage.state === "OVERCOUNT") throw manualReview("USAGE_OVERCOUNT", "Stripe counts more usage than was sent.");
+    if (usage.state === "PENDING") {
+      return { ok: true as const, status: 202 as const, body: { state: "WAITING_FOR_USAGE" as const, retryAfterSeconds: RETRY_WAITING_FOR_USAGE_SECONDS } };
+    }
+
+    // Step 4: advance the clock to period end + 60.
+    const targets = clockTargets(period.value);
+    const advance = closeClockAdvance({ shipmentId, period: period.value });
+    if ((await advanceClockTo(ctx, targets.close, advance.idempotencyKey, deps)) === "ADVANCING") {
+      return { ok: true as const, status: 202 as const, body: { state: "ADVANCING" as const, retryAfterSeconds: RETRY_ADVANCING_SECONDS } };
+    }
+
+    // Step 5: exactly one non-void subscription_cycle invoice for our subscription.
+    const listed = (await deps.stripe.listInvoicesForCustomer(stripeCustomerId)).map(toListedInvoice);
+    const selection = selectCycleInvoice(listed, subscriptionId);
+    if (selection.kind === "NONE") {
+      return { ok: true as const, status: 202 as const, body: { state: "WAITING_FOR_INVOICE" as const, retryAfterSeconds: RETRY_WAITING_FOR_INVOICE_SECONDS } };
+    }
+    if (selection.kind === "UNEXPECTED") throw manualReview("UNEXPECTED_INVOICE", selection.problem);
+
+    // Step 6: content checks and draft-time pre-collection checks.
+    const invoice = toRetrievedInvoice(await deps.stripe.retrieveInvoice(selection.id));
+    const lines = (await deps.stripe.listInvoiceLines(selection.id)).map(toRetrievedLine);
+    const expected: InvoiceExpectation = {
+      stripeCustomerId,
+      stripeSubscriptionId: subscriptionId,
+      period: period.value,
+      counts: local,
+      priceIds: live.priceIds,
+    };
+    const problems = [
+      ...checkInvoiceContent(invoice, lines, expected),
+      ...checkPreCollection(invoice, { mode: "CLOSE", latestFinalizeAt: targets.latestFinalizeAt }),
+    ];
+    if (problems.length > 0) throw manualReview("INVOICE_MISMATCH", "The invoice does not reconcile.");
+
+    // Step 7: one transaction: the reconciled row, then METERED -> INVOICED.
+    const reconciledAt = deps.now();
+    const stored = await deps.store.createInvoiceRow({
+      shipmentId,
+      stripeInvoiceId: invoice.id,
+      status: invoice.status as string,
+      totalCents: invoice.total,
+      amountRemainingCents: invoice.amount_remaining,
+      hostedUrl: invoice.hosted_invoice_url,
+      reconciledAt,
+    });
+    if (stored.stripeInvoiceId !== invoice.id) throw manualReview("UNEXPECTED_INVOICE", "A different invoice is already stored.");
+    return {
+      ok: true as const,
+      status: 200 as const,
+      body: {
+        state: "INVOICE_RECONCILED" as const,
+        invoice: invoiceSummary({
+          stripeInvoiceId: invoice.id,
+          status: invoice.status as string,
+          totalCents: invoice.total,
+          amountPaidCents: 0,
+          amountRemainingCents: invoice.amount_remaining,
+          hostedUrl: invoice.hosted_invoice_url,
+          reconciledAt,
+        }),
+      },
+    };
+  });
+}
+
+/**
+ * POST /api/shipments/:id/collect (section 11). Resumable. It never sets PAID
+ * or FAILED, and never advances the clock after a payment attempt.
+ */
+export async function collect(shipmentId: string, deps: BillingDeps = defaultBillingDeps()): Promise<CollectResult> {
+  const context = await deps.store.loadContext(shipmentId);
+  if (context && (context.shipment.status === "PAID" || context.shipment.status === "FAILED")) {
+    return { ok: true, status: 200, body: { state: context.shipment.status } };
+  }
+  const blocked = await invoicePreconditions(context, deps);
+  if (blocked) return blocked;
+  const ctx = context as BillingContext;
+  if (ctx.shipment.status !== "INVOICED" || !ctx.invoice) {
+    return { ok: false, status: 409, code: "INVALID_STATE", error: "Collect needs a reconciled invoice (INVOICED)." };
+  }
+  const row = ctx.invoice;
+  const period = storedPeriod(ctx.shipment.billingPeriodStart, ctx.shipment.billingPeriodEnd);
+  if (!period.ok) return { ok: false, status: 409, code: "INVALID_STATE", error: period.problem };
+  const awaiting = { ok: true as const, status: 200 as const, body: { state: "AWAITING_PAYMENT_WEBHOOK" as const } };
+
+  return guarded(async () => {
+    const live = await livePricingOrStop(deps);
+    const stripeCustomerId = await assertCanonicalCustomer(ctx, deps);
+    const targets = clockTargets(period.value);
+    const invoice = toRetrievedInvoice(await deps.stripe.retrieveInvoice(row.stripeInvoiceId));
+    const lines = (await deps.stripe.listInvoiceLines(row.stripeInvoiceId)).map(toRetrievedLine);
+    const decision = decideCollect({
+      invoice,
+      lines,
+      expected: {
+        stripeCustomerId,
+        stripeSubscriptionId: ctx.shipment.stripeSubscriptionId as string,
+        period: period.value,
+        counts: sentCounts(ctx.outbox, deps.now()),
+        priceIds: live.priceIds,
+        stripeInvoiceId: row.stripeInvoiceId,
+        totalCents: row.totalCents,
+      },
+      latestFinalizeAt: targets.latestFinalizeAt,
+    });
+    const forward = () =>
+      deps.store.updateInvoiceForward(row.stripeInvoiceId, forwardInvoiceStatus(row.status, invoice.status, { allowPaid: false }), invoice.hosted_invoice_url);
+    if (decision.kind === "INVOICE_MISMATCH") throw manualReview("INVOICE_MISMATCH", "The reconciled invoice no longer matches.");
+    if (decision.kind === "AWAITING_PAYMENT_WEBHOOK") {
+      await forward();
+      return awaiting;
+    }
+    const advance = collectClockAdvance({ shipmentId, period: period.value });
+    if ((await advanceClockTo(ctx, targets.collect, advance.idempotencyKey, deps)) === "ADVANCING") {
+      return { ok: true as const, status: 202 as const, body: { state: "ADVANCING" as const, retryAfterSeconds: RETRY_ADVANCING_SECONDS } };
+    }
+    await forward();
+    return awaiting;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Invoice events: the facts the invoices service checks against (section 13.2)
+// ---------------------------------------------------------------------------
+
+export type InvoiceEventContext = {
+  shipmentId: string;
+  shipmentStatus: ShipmentStatus;
+  stripeCustomerId: string;
+  localInvoice: LocalInvoiceRow | null;
+  expected: Omit<InvoiceExpectation, "stripeInvoiceId" | "totalCents">;
+};
+
+/** Null when the shipment has no Stripe customer, subscription or period (not billable through Stripe yet). */
+export async function loadInvoiceEventContext(shipmentId: string, deps: BillingDeps = defaultBillingDeps()): Promise<InvoiceEventContext | null> {
+  const context = await deps.store.loadContext(shipmentId);
+  if (!context || !context.customer.stripeCustomerId || !context.shipment.stripeSubscriptionId) return null;
+  const period = storedPeriod(context.shipment.billingPeriodStart, context.shipment.billingPeriodEnd);
+  if (!period.ok) return null;
+  const live = await checkLivePricing(deps.stripe);
+  if (!live.ok) throw new Error("The Stripe meters or prices do not match; the event cannot be checked.");
+  return {
+    shipmentId,
+    shipmentStatus: context.shipment.status,
+    stripeCustomerId: context.customer.stripeCustomerId,
+    localInvoice: context.invoice
+      ? { stripeInvoiceId: context.invoice.stripeInvoiceId, status: context.invoice.status, totalCents: context.invoice.totalCents }
+      : null,
+    expected: {
+      stripeCustomerId: context.customer.stripeCustomerId,
+      stripeSubscriptionId: context.shipment.stripeSubscriptionId,
+      period: period.value,
+      counts: sentCounts(context.outbox, deps.now()),
+      priceIds: live.priceIds,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Prisma store
 // ---------------------------------------------------------------------------
 
@@ -948,7 +1307,15 @@ export const prismaBillingStore: BillingStore = {
           },
         },
         invoice: {
-          select: { status: true, totalCents: true, amountPaidCents: true, amountRemainingCents: true, hostedUrl: true, reconciledAt: true },
+          select: {
+            stripeInvoiceId: true,
+            status: true,
+            totalCents: true,
+            amountPaidCents: true,
+            amountRemainingCents: true,
+            hostedUrl: true,
+            reconciledAt: true,
+          },
         },
       },
     });
@@ -1083,5 +1450,43 @@ export const prismaBillingStore: BillingStore = {
   async markMetered(shipmentId) {
     const updated = await prisma.shipment.updateMany({ where: { id: shipmentId, status: "RATED" }, data: { status: "METERED" } });
     return updated.count === 1;
+  },
+
+  async createInvoiceRow(row) {
+    return prisma.$transaction(async (tx) => {
+      const inserted = await tx.invoice.createMany({
+        data: [
+          {
+            shipmentId: row.shipmentId,
+            stripeInvoiceId: row.stripeInvoiceId,
+            status: row.status,
+            totalCents: row.totalCents,
+            currency: "USD",
+            amountPaidCents: 0,
+            amountRemainingCents: row.amountRemainingCents,
+            hostedUrl: row.hostedUrl,
+            reconciledAt: row.reconciledAt,
+          },
+        ],
+        skipDuplicates: true,
+      });
+      if (inserted.count === 1) {
+        const moved = await tx.shipment.updateMany({ where: { id: row.shipmentId, status: "METERED" }, data: { status: "INVOICED" } });
+        // Inserted but not METERED any more: roll back rather than store a row for another state.
+        if (moved.count !== 1) throw new Error("The shipment left METERED while its invoice was being stored.");
+        return { stripeInvoiceId: row.stripeInvoiceId };
+      }
+      const existing = await tx.invoice.findUnique({ where: { shipmentId: row.shipmentId }, select: { stripeInvoiceId: true } });
+      if (!existing) throw new Error("The invoice insert was skipped but no row exists for the shipment.");
+      return existing;
+    });
+  },
+
+  async updateInvoiceForward(stripeInvoiceId, status, hostedUrl) {
+    if (status !== null) {
+      const lower = status === "open" ? ["draft"] : [];
+      if (lower.length > 0) await prisma.invoice.updateMany({ where: { stripeInvoiceId, status: { in: lower } }, data: { status } });
+    }
+    if (hostedUrl !== null) await prisma.invoice.updateMany({ where: { stripeInvoiceId, hostedUrl: null }, data: { hostedUrl } });
   },
 };

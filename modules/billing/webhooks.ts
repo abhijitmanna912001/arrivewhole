@@ -2,14 +2,24 @@
 // signature through the adapter against the raw body, filters, de-duplicates
 // and routes. Raw payloads are never stored or logged; only ids are logged.
 //
-// R5 applies checkout.session.completed. The four invoice event types are
-// applied in R7. Until then an invoice event that maps to one of our shipments
-// answers 503 and is not recorded, so it is never silently consumed (section
-// 13.1); an invoice event that maps to no shipment is acknowledged and not
-// stored, exactly as section 13 step 5 says for objects that are not ours.
+// checkout.session.completed goes to the billing service (R5). The four invoice
+// event types go to the invoices service (R7): the invoice is retrieved, mapped
+// to our shipment by its subscription AND its customer (section 13 step 5),
+// and checked against the reconciled row. An invoice that maps to no shipment
+// of ours is acknowledged and not stored.
 import * as stripeAdapter from "@/lib/stripe";
 import { checkWebhookSecret, isStripeSdkError } from "@/lib/stripe-safety";
-import { applyCheckoutCompleted, defaultBillingDeps, type BillingDeps, type WebhookOutcome } from "./service.ts";
+import {
+  applyCheckoutCompleted,
+  defaultBillingDeps,
+  loadInvoiceEventContext,
+  type BillingDeps,
+  type InvoiceEventContext,
+  type WebhookOutcome,
+} from "./service.ts";
+import { applyInvoiceEvent, type InvoiceEventInput, type InvoiceEventOutcome } from "../invoices/service.ts";
+import type { InvoiceEventType } from "../invoices/invoice-checks.ts";
+import { subscriptionIdOf, toRetrievedInvoice, toRetrievedLine } from "../invoices/snapshots.ts";
 
 export const HANDLED_EVENT_TYPES = [
   "checkout.session.completed",
@@ -23,14 +33,21 @@ type VerifiedEvent = { id: string; type: string; livemode: boolean; data: { obje
 
 export type WebhookDeps = BillingDeps & {
   verify: (rawBody: string, signature: string, secret: string) => VerifiedEvent;
-  retrieveInvoice: (id: string) => Promise<{ id: string; parent?: { subscription_details?: { subscription?: string | { id: string } | null } | null } | null }>;
+  retrieveInvoice: (id: string) => Promise<stripeAdapter.StripeInvoice>;
+  listInvoiceLines: (id: string) => Promise<stripeAdapter.StripeInvoiceLineItem[]>;
+  loadInvoiceEventContext: (shipmentId: string) => Promise<InvoiceEventContext | null>;
+  applyInvoiceEvent: (input: InvoiceEventInput) => Promise<InvoiceEventOutcome>;
 };
 
 export function defaultWebhookDeps(): WebhookDeps {
+  const billing = defaultBillingDeps();
   return {
-    ...defaultBillingDeps(),
+    ...billing,
     verify: (raw, signature, secret) => stripeAdapter.verifyWebhookEvent(raw, signature, secret) as unknown as VerifiedEvent,
     retrieveInvoice: (id) => stripeAdapter.retrieveInvoice(id),
+    listInvoiceLines: (id) => stripeAdapter.listInvoiceLines(id),
+    loadInvoiceEventContext: (shipmentId) => loadInvoiceEventContext(shipmentId, billing),
+    applyInvoiceEvent: (input) => applyInvoiceEvent(input),
   };
 }
 
@@ -71,12 +88,22 @@ export async function handleStripeWebhook(
     }
 
     const invoice = await deps.retrieveInvoice(objectId);
-    const subscription = invoice.parent?.subscription_details?.subscription ?? null;
-    const subscriptionId = typeof subscription === "string" ? subscription : (subscription?.id ?? null);
+    const subscriptionId = subscriptionIdOf(invoice);
     const shipmentId = subscriptionId ? await deps.store.findShipmentIdBySubscription(subscriptionId) : null;
     if (!shipmentId) return RECEIVED; // not ours: nothing stored
-    console.error(`Invoice event ${event.id} for shipment ${shipmentId} is not applied before R7; not acknowledged.`);
-    return { status: 503, body: { error: "Invoice events are not applied yet.", code: "INVOICE_NOT_RECONCILED" } };
+    const context = await deps.loadInvoiceEventContext(shipmentId);
+    if (!context) return RECEIVED; // the shipment has no Stripe billing yet: not ours to apply
+    const retrieved = toRetrievedInvoice(invoice);
+    if (retrieved.customer !== context.stripeCustomerId) return RECEIVED; // subscription and customer must both match
+    const lines = (await deps.listInvoiceLines(objectId)).map(toRetrievedLine);
+    return await deps.applyInvoiceEvent({
+      event: { id: event.id, type: event.type as InvoiceEventType },
+      shipmentId,
+      shipmentStatus: context.shipmentStatus,
+      localInvoice: context.localInvoice,
+      expected: context.expected,
+      retrieved: { invoice: retrieved, lines },
+    });
   } catch (error) {
     // Section 13.3: any error rolls back and answers 500, so Stripe retries.
     console.error(`Stripe webhook ${event.id} (${event.type}) failed${isStripeSdkError(error) ? " on a Stripe call" : ""}.`);

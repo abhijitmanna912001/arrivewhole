@@ -91,6 +91,10 @@ function fakeStore(ctx: BillingContext | null, stored: Stored) {
     recordSendResult: async () => false,
     adoptOutboxRow: async () => false,
     markMetered: async () => false,
+    createInvoiceRow: async () => {
+      throw new Error("not used in checkout tests");
+    },
+    updateInvoiceForward: async () => undefined,
   };
   return store;
 }
