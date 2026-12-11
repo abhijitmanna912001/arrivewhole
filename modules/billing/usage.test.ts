@@ -134,9 +134,9 @@ const store: BillingStore = {
     r.updatedAt = w.now;
     return true;
   },
-  adoptOutboxRow: async (id, snapshotError, sentAt, error) => {
+  adoptOutboxRow: async (id, snapshot, sentAt, error) => {
     const r = w.rows.find((x) => x.id === id);
-    if (!r || r.sentAt !== null || r.error !== snapshotError) return false;
+    if (!r || r.sentAt !== null || r.error !== snapshot.error || r.updatedAt.getTime() !== snapshot.updatedAt.getTime()) return false;
     r.sentAt = sentAt;
     r.error = error;
     r.updatedAt = w.now;
