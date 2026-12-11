@@ -48,10 +48,12 @@ Layout rules:
   overscroll also shows paper; `<body>` keeps `min-h-full flex flex-col bg-background text-foreground`.
 - No coloured side panels, no second background colour behind the content.
 - Top bar: a `<header>` with a 1px `border-b border-rule`, full width. Its inner row uses the same container as the
-  content (`mx-auto w-full max-w-4xl px-4 sm:px-6`, `max-w-4xl` is 56rem), with "ArriveWhole" on the left as a link to
-  `/` (`font-serif`, about `text-lg`) and `<SimulatedBadge />` on the right. The top bar holds nothing else.
-- Content: `<main id="main" className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6">`. Each page renders its
+  content (`mx-auto w-full max-w-6xl px-4 sm:px-6`, `max-w-6xl` is 72rem), with "ArriveWhole" on the left as a link to
+  `/` (`font-serif font-semibold text-xl tracking-tight`) and `<SimulatedBadge />` on the right. The top bar holds nothing else.
+- Content: `<main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">`. Each page renders its
   `StepIndicator` first, then one `h1`, then its sections. Section headings use `rule-double`.
+- Readable text: long paragraphs inside screens keep a readable line length (`max-w-prose`, about 65ch). Tables, cards
+  and the Billing slot use the full container width.
 - Skip link: the first focusable element is "Skip to main content", visually hidden until focused, pointing at `#main`.
 
 `/`, `/agreements/[id]` and `/shipments/[id]` all render inside this shell through `app/layout.tsx`. No page adds its own
@@ -699,7 +701,7 @@ inside its own Alert (section 7) and does not hide the results. BillingPanel sho
 
 ## 12. Responsive
 
-- Minimum width 320px. Container `max-w-4xl`, `px-4` below `sm`, `px-6` from `sm`.
+- Minimum width 320px. Container `max-w-6xl`, `px-4` below `sm`, `px-6` from `sm`.
 - Top bar: one row; the product name and badge never wrap into each other (`flex items-center justify-between gap-4`).
 - Step indicator: all five steps stay visible; on narrow screens the list wraps (`flex flex-wrap gap-x-4 gap-y-2`)
   rather than hiding labels.

@@ -15,14 +15,14 @@ function AppShell({ children }: { children: ReactNode }) {
         Skip to main content
       </a>
       <header className="border-b border-rule">
-        <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <Link href="/" className="font-serif text-lg">
+        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+          <Link href="/" className="font-serif text-xl font-semibold tracking-tight">
             ArriveWhole
           </Link>
           <SimulatedBadge />
         </div>
       </header>
-      <main id="main" className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6">
+      <main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">
         {children}
       </main>
     </>
