@@ -48,6 +48,7 @@ import {
 } from "./keys.ts";
 import { ceilToMinute, floorToMinute } from "./meter-events.ts";
 import {
+  SUBMISSION_WINDOW_SECONDS,
   adoptedError,
   claimValues,
   deriveOutboxState,
@@ -202,7 +203,7 @@ export type BillingStore = {
 };
 
 export type OutboxRecord = OutboxRow & { id: string; ratedLineId: string };
-export type OutboxClaim = { claimedAt: Date; firstAttempt: boolean; meterTimestamp: Date };
+export type OutboxClaim = { claimedAt: Date; firstAttempt: boolean; firstAttemptAt: Date; meterTimestamp: Date };
 
 export type BillingDeps = {
   store: BillingStore;
@@ -616,9 +617,23 @@ export async function applyCheckoutCompleted(
     return notApplied("PAYMENT_METHOD_CONFLICT", "A different default payment method is already set.");
   }
   if (currentDefault === null) {
-    const updated = await deps.stripe.setCustomerDefaultPaymentMethod(stripeCustomerId, paymentMethodId, {
-      idempotencyKey: `aw-pm-${customer.id}-${intent.id}`,
-    });
+    // One deterministic key per customer, with the payment method as its parameter. Two
+    // completions that both read "no default" race here: Stripe applies the first and answers
+    // the second (same key, different parameters) with an idempotency error, so the second
+    // can never replace the first while the key is retained (at least 24 hours). By then the
+    // first completion has set paymentMethodSavedAt, and any later completion is record-only.
+    let updated: Awaited<ReturnType<StripePort["setCustomerDefaultPaymentMethod"]>>;
+    try {
+      updated = await deps.stripe.setCustomerDefaultPaymentMethod(stripeCustomerId, paymentMethodId, {
+        idempotencyKey: `aw-pm-${customer.id}`,
+      });
+    } catch (error) {
+      if (isStripeSdkError(error) && classifyStripeError(error).kind === "IDEMPOTENCY_CONFLICT") {
+        console.error(`Customer ${customer.id}: another completion set the default payment method first; not replaced.`);
+        return notApplied("PAYMENT_METHOD_CONFLICT", "Another completion set the default payment method.");
+      }
+      throw error;
+    }
     if (idOf(updated.invoice_settings?.default_payment_method ?? null) !== paymentMethodId) {
       return notApplied("PAYMENT_METHOD_NOT_CONFIRMED", "Stripe did not confirm the default payment method.");
     }
@@ -822,6 +837,17 @@ export async function sendUsage(shipmentId: string, deps: BillingDeps = defaultB
       if (claim.meterTimestamp.getTime() !== meterTimestamp.getTime()) {
         throw new Error("The claimed row's meterTimestamp differs from the period's.");
       }
+      // Finding B: the claim SQL checked the 23-hour window when it ran, but the claim is
+      // awaited. Re-check immediately before the Stripe request: a row whose window closed
+      // meanwhile is not sent. It is recorded UNCERTAIN (stale), so it is never resent, and
+      // firstAttemptAt and meterTimestamp stay as stored.
+      if (deps.now().getTime() - claim.firstAttemptAt.getTime() >= SUBMISSION_WINDOW_SECONDS * 1000) {
+        await deps.store.recordSendResult(row.id, token, {
+          sentAt: null,
+          error: uncertainError("submission window closed before the send; not sent"),
+        });
+        continue;
+      }
       const send = meterEventSend({
         ratedLineId: row.ratedLineId,
         meter: row.meter,
@@ -830,7 +856,16 @@ export async function sendUsage(shipmentId: string, deps: BillingDeps = defaultB
         attempt: claim.firstAttempt ? { kind: "FIRST" } : { kind: "RE_ATTEMPT", claimedAt: claim.claimedAt },
       });
       try {
-        await deps.stripe.createMeterEvent(send.params, { idempotencyKey: send.idempotencyKey });
+        const accepted = await deps.stripe.createMeterEvent(send.params, { idempotencyKey: send.idempotencyKey });
+        // Finding A, section 8: SENT only for a 2xx with the same identifier.
+        if (accepted?.identifier !== row.ratedLineId) {
+          await deps.store.recordSendResult(row.id, token, {
+            sentAt: null,
+            error: uncertainError("2xx with an unexpected meter event identifier"),
+          });
+          uncertain = true;
+          break;
+        }
         await deps.store.recordSendResult(row.id, token, { sentAt: deps.now(), error: null });
       } catch (error) {
         if (!isStripeSdkError(error)) throw error;
@@ -1431,7 +1466,12 @@ export const prismaBillingStore: BillingStore = {
     if (rows.length !== 1) return null;
     const firstAttemptAt = utcDate(rows[0].firstAttemptAt);
     const claimedAt = utcDate(rows[0].updatedAt);
-    return { claimedAt, firstAttempt: firstAttemptAt.getTime() === claimedAt.getTime(), meterTimestamp: utcDate(rows[0].meterTimestamp) };
+    return {
+      claimedAt,
+      firstAttempt: firstAttemptAt.getTime() === claimedAt.getTime(),
+      firstAttemptAt,
+      meterTimestamp: utcDate(rows[0].meterTimestamp),
+    };
   },
 
   async recordSendResult(id, claimToken, result) {
