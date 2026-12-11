@@ -6,6 +6,7 @@ import {
   uploadErrorStatus,
   type UploadCheck,
 } from "@/modules/agreements/upload";
+import { requireAccess } from "@/lib/access";
 
 export const runtime = "nodejs";
 // Never prerender or cache: every call must reach the database.
@@ -25,6 +26,8 @@ function rejectUpload(check: Extract<UploadCheck, { ok: false }>) {
 }
 
 export async function POST(request: Request) {
+  const denied = requireAccess(request);
+  if (denied) return denied;
   try {
     // Reject oversized bodies before they are parsed into memory.
     const length = checkContentLength(request.headers.get("content-length"));

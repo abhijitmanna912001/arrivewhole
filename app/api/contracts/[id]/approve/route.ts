@@ -1,6 +1,7 @@
 import { describeIssues } from "@/modules/agreements/mappers";
 import { AgreementIdSchema, ApprovalBodySchema } from "@/modules/agreements/schemas";
 import { approveAgreement } from "@/modules/agreements/service";
+import { requireAccess } from "@/lib/access";
 
 export const runtime = "nodejs";
 // Never prerender or cache: every call must reach the database.
@@ -16,6 +17,8 @@ export async function POST(
   request: Request,
   ctx: RouteContext<"/api/contracts/[id]/approve">,
 ) {
+  const denied = requireAccess(request);
+  if (denied) return denied;
   try {
     const { id: rawId } = await ctx.params;
     const id = AgreementIdSchema.safeParse(rawId);

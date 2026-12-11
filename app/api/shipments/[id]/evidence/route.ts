@@ -6,6 +6,7 @@ import {
   uploadErrorStatus,
   type UploadCheck,
 } from "@/modules/evidence/upload";
+import { requireAccess } from "@/lib/access";
 
 export const runtime = "nodejs";
 // Never prerender or cache: every call must reach the database.
@@ -28,6 +29,8 @@ export async function POST(
   request: Request,
   ctx: RouteContext<"/api/shipments/[id]/evidence">,
 ) {
+  const denied = requireAccess(request);
+  if (denied) return denied;
   try {
     // Reject oversized bodies before anything else, and before they are parsed.
     const length = checkContentLength(request.headers.get("content-length"));

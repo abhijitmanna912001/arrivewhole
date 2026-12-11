@@ -1,5 +1,6 @@
 import { ShipmentIdSchema } from "@/modules/evidence/schemas";
 import { getShipment } from "@/modules/evidence/service";
+import { requireAccess } from "@/lib/access";
 
 export const runtime = "nodejs";
 // Never prerender or cache: every call must reach the database.
@@ -12,9 +13,11 @@ function errorResponse(status: number, message: string) {
 }
 
 export async function GET(
-  _request: Request,
+  request: Request,
   ctx: RouteContext<"/api/shipments/[id]">,
 ) {
+  const denied = requireAccess(request);
+  if (denied) return denied;
   try {
     const { id: rawId } = await ctx.params;
     const id = ShipmentIdSchema.safeParse(rawId);
