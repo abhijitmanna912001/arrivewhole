@@ -6,7 +6,7 @@
 // 3. On success persist "done" with the object id.
 // 4. On a definite rejection persist "failed"; a later attempt uses a new
 //    key (bounded to MAX_ATTEMPTS).
-// 5. On an uncertain outcome (timeout, 5xx, conflict) persist "uncertain".
+// 5. On an uncertain outcome (timeout, 5xx, 429, conflict) persist "uncertain".
 //    The next run looks the object up first, and only re-sends with the SAME
 //    idempotency key while that key is younger than 23 hours (Stripe keeps
 //    keys for at least 24 hours). Older than that: stop for a human.

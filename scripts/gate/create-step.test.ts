@@ -77,6 +77,34 @@ describe("runCreateStep", () => {
     expect(retry.calls.create).toEqual([firstKey]);
   });
 
+  it("treats a rate limit (429) as uncertain: same key on the next run, no new key", async () => {
+    const s = state();
+    const sent: string[] = [];
+    const limited = deps({
+      create: async (key) => {
+        sent.push(key);
+        throw { type: "StripeRateLimitError", statusCode: 429, code: "rate_limit", message: "Too many requests" };
+      },
+    });
+    await expect(runCreateStep(s, "customer", limited.d)).rejects.toThrow(/uncertain outcome \(UNCERTAIN\)/);
+    expect(s.steps.customer.status).toBe("uncertain");
+    expect(sent).toHaveLength(1); // no automatic retry inside the step
+    const firstKey = s.steps.customer.idempotencyKey;
+
+    // The next (operator-started) run looks the object up first and finds it.
+    const found = deps({ recover: async () => ({ id: "obj_landed" }) });
+    expect(await runCreateStep(s, "customer", found.d)).toEqual({ objectId: "obj_landed", how: "recovered" });
+    expect(found.calls.create).toEqual([]);
+
+    // Without a lookup hit it re-sends with the SAME key, never a new one.
+    const s2 = state();
+    await expect(runCreateStep(s2, "customer", limited.d)).rejects.toBeInstanceOf(GateStepFailed);
+    const retry = deps();
+    await runCreateStep(s2, "customer", retry.d);
+    expect(retry.calls.create).toEqual([firstKey]);
+    expect(s2.steps.customer.attempt).toBe(1);
+  });
+
   it("refuses to re-send after the idempotency window has passed", async () => {
     const s = state();
     s.steps.customer = {

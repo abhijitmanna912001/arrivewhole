@@ -6,7 +6,8 @@ deliveries that the local receiver verified. Nothing was simulated, mocked or ma
 
 Stripe object ids are shortened to their type prefix and last four characters (for example `in_…UDDz`), because full sandbox
 ids contain account-specific parts. The full ids are kept in the private, git-ignored gate state (`.stripe-gate/`) for anyone
-verifying the results against the sandbox.
+verifying the results against the sandbox. That directory is sensitive: it also holds captured raw webhook payloads and their
+`Stripe-Signature` headers, and it is never committed or shared.
 
 ## Disclosure: pre-event development
 
@@ -75,7 +76,7 @@ inside Stripe's window measured against both real time and test-clock time.
 | Invoice at period close | `in_…UDDz`, draft, `subscription_cycle`, the only invoice | `in_…EPCu`, draft, `subscription_cycle`, the only invoice |
 | Draft lines, checked before collection | FULL price: qty 5, 2000 cents. REDUCED price: qty 2, 500 cents. Subtotal 2500, total 2500, USD, no other lines. | Identical |
 | Collection | Automatic, triggered by advancing the clock about 5 minutes past `automatically_finalizes_at` | Same |
-| Outcome read from Stripe | **paid**: `amount_paid` 2500, `amount_remaining` 0, attempt_count 1. One invoice payment, paid/2500. **Exactly one charge: succeeded, 2500 captured.** | **open**: `amount_paid` 0, `amount_remaining` 2500, attempt_count 1. Invoice payment still open. **One charge: failed, `card_declined`, 0 captured. No successful charge.** |
+| Outcome observed through Stripe API reads (diagnostic only; not used to set local state) | **paid**: `amount_paid` 2500, `amount_remaining` 0, attempt_count 1. One invoice payment, paid/2500. **Exactly one charge: succeeded, 2500 captured.** | **open**: `amount_paid` 0, `amount_remaining` 2500, attempt_count 1. Invoice payment still open. **One charge: failed, `card_declined`, 0 captured. No successful charge.** |
 | Lines re-checked after finalization | ok | ok |
 | Verified webhooks (signed, via `stripe listen`) | `checkout.session.completed`, `invoice.created`, `invoice.finalized`, `invoice.paid` (`evt_…xc1Y`), 2 × `test_helpers.test_clock.ready` | `checkout.session.completed`, `invoice.created`, `invoice.finalized`, `invoice.payment_failed` (`evt_…Cg5U`), 2 × `test_helpers.test_clock.ready` |
 | Local state | **PAID**, set only by `evt_…xc1Y` | **FAILED**, set only by `evt_…Cg5U` |
@@ -142,8 +143,22 @@ and subscriptions, about 30 days after creation.
 - **Secrets and sensitive data:**
   - Keys and signing secrets were never printed. The signing secret was compared with the CLI's through a pipe.
   - Card numbers were typed only into Stripe's hosted Checkout by a person.
-  - Webhook payloads and run state stay in git-ignored `.stripe-gate/` and are treated as sensitive.
+  - Webhook payloads, signature headers, full object ids and run state stay in git-ignored `.stripe-gate/` and are treated
+    as sensitive. They were not inspected, printed or uploaded for this report revision.
 - **Fallback.** The direct-invoice fallback is disabled, and the guard blocks it on any non-void invoice.
+
+## Review corrections after the gate (PR #1, 11 December 2026)
+
+These changed code and wording only. No Stripe call was made for them and no result above changed.
+
+- `classifyStripeError` now reports HTTP 429 as `UNCERTAIN` (it was `RETRY_LATER`). The gate's callers already treated it as
+  not definite, so recovery is unchanged: lookup first, same idempotency key, bounded attempts, no automatic retry. No 429 was
+  seen in G2 to G5.
+- `assessCollection` returns `authoritative: false` and is documented as an observation. In both runs the local state was set
+  only by the verified webhook, as shown above.
+- `scripts/gate/isolation.test.ts` checks that application code never imports gate tooling, the local replay command, or
+  `assessCollection`.
+- The `.gitignore` comment for `.stripe-gate/` now says it holds sensitive data.
 
 ## Known limitations
 

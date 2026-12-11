@@ -110,10 +110,22 @@ const paidInvoice: InvoiceSnapshot = {
   attempt_count: 1,
 };
 
-describe("assessCollection", () => {
-  it("is PAID only when invoice, payment record and charge all agree", () => {
+describe("assessCollection (observational only)", () => {
+  it("observes PAID only when invoice, payment record and charge all agree", () => {
     const result = assessCollection(paidInvoice, [{ status: "paid", amount_paid: 2500, currency: "usd" }], [succeeded], 2500);
-    expect(result).toEqual({ outcome: "PAID", problems: [] });
+    expect(result).toEqual({ outcome: "PAID", problems: [], authoritative: false });
+  });
+
+  it("never claims to be authoritative, whatever it observes", () => {
+    // Application PAID / FAILED come only from a verified payment webhook.
+    const observed = [
+      assessCollection(paidInvoice, [{ status: "paid", amount_paid: 2500, currency: "usd" }], [succeeded], 2500),
+      assessCollection({ ...invoice, status: "open", attempt_count: 1 }, [], [failedCharge], 2500),
+      assessCollection(invoice, [], [], 2500),
+      assessCollection({ ...invoice, status: "void" }, [], [], 2500),
+    ];
+    expect(observed.map((r) => r.outcome)).toEqual(["PAID", "FAILED", "PENDING", "UNCERTAIN"]);
+    for (const result of observed) expect(result.authoritative).toBe(false);
   });
 
   it("is UNCERTAIN when a paid invoice has two successful charges", () => {
@@ -138,7 +150,7 @@ describe("assessCollection", () => {
 
   it("is FAILED for an attempted open invoice with only a failed charge", () => {
     const result = assessCollection({ ...invoice, status: "open", attempt_count: 1 }, [], [failedCharge], 2500);
-    expect(result).toEqual({ outcome: "FAILED", problems: [] });
+    expect(result).toEqual({ outcome: "FAILED", problems: [], authoritative: false });
   });
 
   it("is PENDING for a draft or an open invoice not yet attempted", () => {

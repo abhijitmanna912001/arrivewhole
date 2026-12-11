@@ -56,17 +56,23 @@ export function redactSecrets(text: string): string {
 /**
  * How certain we are about what Stripe did with a failed request.
  * - REJECTED: Stripe answered with a 4xx validation error; nothing was created.
- * - RETRY_LATER: rate limited (429); the request was not processed.
  * - AUTH: bad key or missing permission; nothing was created.
  * - IDEMPOTENCY_CONFLICT: the same idempotency key was reused with different
  *   parameters; treat the original outcome as unknown.
  * - NOT_FOUND: the object does not exist.
- * - UNCERTAIN: connection failure, timeout, 5xx or a non-Stripe error. The
- *   request may or may not have taken effect; recover by looking it up.
+ * - UNCERTAIN: connection failure, timeout, 5xx, HTTP 429 or a non-Stripe
+ *   error. The request may or may not have taken effect; recover by looking
+ *   it up, never by creating again with a new key.
+ *
+ * HTTP 429 is UNCERTAIN, not a separate "retry later" kind: the SDK retries
+ * 429s and network errors itself (lib/stripe.ts, maxNetworkRetries), so the
+ * 429 a caller finally sees may follow an earlier attempt of the same call
+ * that reached Stripe but whose response was lost. Callers handle it exactly
+ * like a timeout: same idempotency key, lookup first, bounded attempts, and
+ * no automatic retry loop.
  */
 export type StripeFailureKind =
   | "REJECTED"
-  | "RETRY_LATER"
   | "AUTH"
   | "IDEMPOTENCY_CONFLICT"
   | "NOT_FOUND"
@@ -126,6 +132,10 @@ export function classifyStripeError(error: unknown): StripeFailure {
   const message = redactSecrets(rawMessage).slice(0, 500);
 
   let kind: StripeFailureKind;
+  if (httpStatus === 429) {
+    // Rate limited, whatever error class carries it. See StripeFailureKind.
+    return { kind: "UNCERTAIN", httpStatus, code, message };
+  }
   switch (type) {
     case "StripeInvalidRequestError":
       kind = httpStatus === 404 || code === "resource_missing" ? "NOT_FOUND" : "REJECTED";
@@ -137,14 +147,12 @@ export function classifyStripeError(error: unknown): StripeFailure {
     case "StripePermissionError":
       kind = "AUTH";
       break;
-    case "StripeRateLimitError":
-      kind = "RETRY_LATER";
-      break;
     case "StripeIdempotencyError":
       kind = "IDEMPOTENCY_CONFLICT";
       break;
     default:
-      // StripeConnectionError, StripeAPIError (5xx) and anything unknown.
+      // StripeConnectionError, StripeAPIError (5xx), StripeRateLimitError
+      // (429) and anything unknown.
       kind = "UNCERTAIN";
   }
   return { kind, httpStatus, code, message };

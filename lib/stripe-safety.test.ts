@@ -68,8 +68,18 @@ describe("classifyStripeError", () => {
     expect(classifyStripeError("weird").kind).toBe("UNCERTAIN");
   });
 
-  it("separates rate limits, auth and idempotency conflicts", () => {
-    expect(classifyStripeError({ type: "StripeRateLimitError", statusCode: 429 }).kind).toBe("RETRY_LATER");
+  it("treats HTTP 429 as UNCERTAIN, whatever error class carries it", () => {
+    // The SDK retries 429s itself, so an earlier attempt of the same call may
+    // have reached Stripe: the outcome is unknown, never "not processed".
+    expect(classifyStripeError({ type: "StripeRateLimitError", statusCode: 429, code: "rate_limit" }).kind).toBe("UNCERTAIN");
+    expect(classifyStripeError({ type: "StripeRateLimitError" }).kind).toBe("UNCERTAIN");
+    expect(classifyStripeError({ type: "StripeInvalidRequestError", statusCode: 429, code: "lock_timeout" }).kind).toBe("UNCERTAIN");
+    const failure = classifyStripeError({ type: "StripeRateLimitError", statusCode: 429, code: "rate_limit", message: "Too many requests" });
+    expect(failure).toMatchObject({ httpStatus: 429, code: "rate_limit" });
+    expect(describeError({ type: "StripeRateLimitError", statusCode: 429, message: "Too many requests" })).toMatch(/^Stripe UNCERTAIN 429.*re-run/);
+  });
+
+  it("separates auth and idempotency conflicts", () => {
     expect(classifyStripeError({ type: "StripeAuthenticationError", statusCode: 401 }).kind).toBe("AUTH");
     expect(classifyStripeError({ type: "StripePermissionError", statusCode: 403 }).kind).toBe("AUTH");
     expect(classifyStripeError({ type: "StripeIdempotencyError", statusCode: 400 }).kind).toBe("IDEMPOTENCY_CONFLICT");

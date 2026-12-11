@@ -770,7 +770,7 @@ async function cmdCollect(state: GateState): Promise<void> {
   observe(
     state,
     "collect",
-    `collection outcome read from Stripe: ${assessment.outcome}${assessment.problems.length ? ` (${assessment.problems.join(" ")})` : ""}; this ${state.scenario} run expects ${expectedOutcome}.`,
+    `collection outcome observed through Stripe API reads (diagnostic only; local status comes only from verified webhooks): ${assessment.outcome}${assessment.problems.length ? ` (${assessment.problems.join(" ")})` : ""}; this ${state.scenario} run expects ${expectedOutcome}.`,
   );
   const record = readWebhookRecord(state.runId);
   const local = record?.invoices[invoiceId];

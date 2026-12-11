@@ -44,5 +44,7 @@ next-env.d.ts
 # Generated Prisma Client
 /app/generated
 
-# Stripe gate test state (object ids and verified webhook receipts; no secrets)
+# Stripe gate run evidence. SENSITIVE: holds full Stripe object references,
+# captured raw webhook payloads and their Stripe-Signature headers, and run
+# state. Never commit, print, upload or share it.
 /.stripe-gate/

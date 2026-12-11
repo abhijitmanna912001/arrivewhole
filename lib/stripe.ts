@@ -30,7 +30,12 @@ export type StripeEvent = Stripe.Event;
 /** The API version this SDK release is pinned to (sent on every request). */
 export const STRIPE_API_VERSION: string = Stripe.API_VERSION;
 
-/** Stripe's own HTTP retries for network errors, 409, 429 and 5xx. Bounded. */
+/**
+ * Stripe's own HTTP retries for network errors, 409, 429 and 5xx. Bounded.
+ * They reuse the caller's idempotency key, so they never create twice. Any
+ * error that survives them, 429 included, is classified UNCERTAIN by
+ * lib/stripe-safety.ts and is never retried automatically with a new key.
+ */
 const MAX_NETWORK_RETRIES = 2;
 const REQUEST_TIMEOUT_MS = 20_000;
 

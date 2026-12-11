@@ -155,13 +155,30 @@ export type CollectionAssessment = {
   outcome: CollectionOutcome;
   /** Facts that contradict the outcome, or why it is uncertain. */
   problems: string[];
+  /**
+   * Always false. This is an observation read from Stripe's API, never a
+   * status transition. The application's PAID and FAILED statuses come only
+   * from a verified invoice.paid / invoice.payment_failed webhook applied to
+   * the reconciled Invoice row (docs/LLD-billing.md, section 9).
+   */
+  authoritative: false;
 };
 
 /**
- * PAID only when the invoice, its payment records and the customer's charges
- * all agree on exactly one successful payment of the expected amount.
- * FAILED only when the invoice is open, was attempted, and nothing succeeded.
- * Anything mixed is UNCERTAIN and needs a human.
+ * OBSERVATIONAL ONLY: not authoritative for application status.
+ *
+ * Reads back what Stripe's API shows about a collection attempt, so the gate
+ * (and, later, a diagnostic view) can report and cross-check it. It must never
+ * be used to set Shipment PAID or FAILED, Invoice status, or any other state
+ * that affects money: only a verified payment webhook may do that (AGENTS.md;
+ * docs/LLD-billing.md). An observed "PAID" here can disagree with the webhook
+ * (a list read lagging behind, a refund, a second charge), which is exactly
+ * why it is reported, not applied.
+ *
+ * Observed PAID only when the invoice, its payment records and the customer's
+ * charges all agree on exactly one successful payment of the expected amount.
+ * Observed FAILED only when the invoice is open, was attempted, and nothing
+ * succeeded. Anything mixed is UNCERTAIN and needs a human.
  */
 export function assessCollection(
   invoice: InvoiceSnapshot,
@@ -173,7 +190,13 @@ export function assessCollection(
   const failed = charges.filter((charge) => charge.status === "failed");
   const paidPayments = payments.filter((payment) => payment.status === "paid");
 
-  if (invoice.status === "draft") return { outcome: "PENDING", problems: [] };
+  const observe = (outcome: CollectionOutcome, problems: string[]): CollectionAssessment => ({
+    outcome,
+    problems,
+    authoritative: false,
+  });
+
+  if (invoice.status === "draft") return observe("PENDING", []);
 
   if (invoice.status === "paid") {
     const problems: string[] = [];
@@ -192,20 +215,17 @@ export function assessCollection(
         problems.push(`charge ${charge.id} captured ${charge.amount_captured} (refunded: ${charge.refunded}), expected ${expectedCents}.`);
       }
     }
-    return { outcome: problems.length === 0 ? "PAID" : "UNCERTAIN", problems };
+    return observe(problems.length === 0 ? "PAID" : "UNCERTAIN", problems);
   }
 
   if (invoice.status === "open") {
-    if (invoice.attempt_count === 0) return { outcome: "PENDING", problems: [] };
+    if (invoice.attempt_count === 0) return observe("PENDING", []);
     const problems: string[] = [];
     if (invoice.amount_paid !== 0) problems.push(`amount_paid is ${invoice.amount_paid}, expected 0.`);
     if (succeeded.length !== 0) problems.push(`found ${succeeded.length} successful charge(s) on an open invoice.`);
     if (failed.length === 0) problems.push("no failed charge was found for the attempted payment.");
-    return { outcome: problems.length === 0 ? "FAILED" : "UNCERTAIN", problems };
+    return observe(problems.length === 0 ? "FAILED" : "UNCERTAIN", problems);
   }
 
-  return {
-    outcome: "UNCERTAIN",
-    problems: [`invoice status is ${invoice.status ?? "null"}; a human must review it.`],
-  };
+  return observe("UNCERTAIN", [`invoice status is ${invoice.status ?? "null"}; a human must review it.`]);
 }

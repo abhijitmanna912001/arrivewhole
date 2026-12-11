@@ -26,13 +26,16 @@ Those are reviewed separately with Abhijit.
 | `lib/stripe-safety.ts` | Key and secret checks, redaction, and error classification. Pure. |
 | `modules/billing/demo-pricing.ts` | Fixed USD prices (400 and 250 cents). Fails closed on any other agreement, meter or price. |
 | `modules/billing/meter-events.ts` | Meter event building, and a billing-event timestamp that never comes from a reading time. |
-| `modules/billing/reconcile.ts` | Usage, invoice-line and payment-collection checks. Pure. |
+| `modules/billing/reconcile.ts` | Usage, invoice-line and payment-collection checks. Pure. `assessCollection` is an observation of Stripe API reads, marked `authoritative: false`; it never sets a status. |
 | `modules/billing/fallback-guard.ts` | Blocks any direct invoice (see the fallback section). Pure. Nothing calls it to create an invoice. |
 | `scripts/stripe-setup.ts` | Checks, or with `--apply` creates, the 2 meters, 2 products and 2 prices. |
 | `scripts/stripe-gate.ts` | The gate steps. |
 | `scripts/stripe-gate-webhook.ts` | Local receiver: binds to 127.0.0.1 and verifies signatures against the raw body. |
-| `scripts/gate/*.ts` | State store (atomic writes, per-run lock), create-step recovery rules, webhook de-duplication. |
-| `.stripe-gate/` (git-ignored) | Run state, verified webhook receipts and captured gate deliveries. Holds ids only, no secrets. |
+| `scripts/gate/*.ts` | State store (atomic writes, per-run lock), create-step recovery rules, webhook de-duplication, and static tests that keep gate tooling out of the application. |
+| `.stripe-gate/` (git-ignored) | **Sensitive.** Run state with full Stripe object references, verified webhook receipts, and captured raw webhook payloads with their `Stripe-Signature` headers. Never commit, print, paste, upload or share it. |
+
+Gate tooling is not part of the application. Nothing under `app/`, `components/`, `lib/` or `modules/` imports `scripts/`, and
+`scripts/gate/isolation.test.ts` fails if that changes.
 
 ## Stripe objects and naming
 
@@ -105,9 +108,9 @@ same $25.00 scenario. The expected outcome is FAILED: the invoice stays open, `a
 | Duplicate send | `--resend-duplicates`: same identifier and timestamp, new idempotency key; totals must not change | Holds only inside Stripe's identifier window (documented as at least 24 hours) |
 | Invalid event | `--invalid-probe`: event for a non-existent customer; Stripe's response is recorded | Its error may only be reported asynchronously |
 | Invoice lines | `close`: draft lines and subtotal reconciled before anything is charged | The test clock is not advanced again if they don't match |
-| Payment | `collect`: invoice status, invoice payments and the customer's charges, all read back from Stripe | Never inferred from the redirect, the clock, or a webhook alone |
+| Payment | `collect`: invoice status, invoice payments and the customer's charges, all read back from Stripe | An observation for cross-checking only (`assessCollection`). It never sets local state: PAID or FAILED comes only from a verified webhook. Never inferred from the redirect or the clock |
 | Verified webhook | The receiver verifies the signature on the raw body, then records local state per invoice | Only events forwarded by `stripe listen` |
-| Duplicate delivery | `replay-local` re-POSTs a captured, already-applied delivery; expected outcome `duplicate`, no state change | **This is a local replay, not a Stripe redelivery.** `stripe events resend` needs a registered webhook endpoint id and is not used. Run it within 5 minutes of capture, or the signature tolerance rejects it as stale. |
+| Duplicate delivery | `replay-local` re-POSTs a captured, already-applied delivery to the local gate receiver on 127.0.0.1; expected outcome `duplicate`, no state change | **This is a local replay, not a Stripe redelivery.** It is gate tooling only and is never imported or run by the application. `stripe events resend` needs a registered webhook endpoint id and is not used. Run it within 5 minutes of capture, or the signature tolerance rejects it as stale. |
 | Forged delivery | `replay-local --tamper` changes the body; expected 400 and nothing recorded | |
 | Shipment vs billing time | Meter timestamp = subscription period start + 1 s; no reading time is ever an input | Whether Stripe checks the timestamp against real time or clock time is undocumented; both checks are recorded |
 
@@ -119,8 +122,9 @@ same $25.00 scenario. The expected outcome is FAILED: the invoice stays open, `a
   never overwritten.
 - **Stable identifiers.** Each create uses the key `arrivewhole-gate-<run>-<step>`. Meter event identifiers are UUIDs, saved
   before sending.
-- **Uncertain outcomes** (timeout, 5xx, idempotency conflict) are recorded as `uncertain`. On the next run the command looks the
-  object up first. It resends with the same key only while that key is under 23 hours old. Otherwise it stops for a human. It
+- **Uncertain outcomes** (timeout, 5xx, HTTP 429 rate limit, idempotency conflict) are recorded as `uncertain`. A 429 is not
+  treated as "not processed": the SDK retries 429s itself, so an earlier attempt of the same call may have landed. Nothing retries
+  automatically inside a command. On the next run the command looks the object up first. It resends with the same key only while that key is under 23 hours old. Otherwise it stops for a human. It
   never creates blindly.
 - **Bounded retries.** The SDK makes at most 2 network retries per request. Each meter event gets at most 5 attempts. A rejected
   create gets at most 3 attempts.
@@ -153,7 +157,8 @@ be reported next to it.
   subscriptions with them.
 - **After a run,** the clock stays frozen, so no further periods are billed. The subscription is not cancelled: cancellation stops
   automatic collection on finalised invoices.
-- **If a step fails,** read `status --run <id>` and the `.stripe-gate` files, then re-run the same command. It recovers by lookup.
+- **If a step fails,** read `status --run <id>` locally, then re-run the same command. It recovers by lookup. The `.stripe-gate`
+  files stay on the operator's machine: don't paste them into chat, issues or PRs.
 - **If an object can't be accounted for,** stop and check the Stripe Dashboard by hand before running anything else.
 - **A setup object that exists but differs from the spec** stops the setup script. It is reported, never modified.
 
