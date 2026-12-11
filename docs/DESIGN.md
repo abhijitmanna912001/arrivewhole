@@ -85,6 +85,8 @@ Numbers always use `tabular-nums` so columns line up. `Table` sets `tabular-nums
 <h2 className="rule-double text-xl">Rated cartons</h2>
 ```
 
+- Step indicator: the current step is shown by semibold text, a 2px brass rule under it and `aria-current="step"`, never by colour alone.
+
 ## Focus and keyboard
 
 - Every focusable element shows a solid 2px ink outline with a 2px offset on `:focus-visible` (15.21:1 on paper).
@@ -106,6 +108,7 @@ Write labels in normal case; CSS uppercases them, and screen readers read the or
 | REVIEW | `review` | danger / danger |
 | Entered by a person | `manual` | brass / brass-ink |
 | Verified | `verified` | success / success, with a check icon added automatically |
+| Unclear | `unclear` | warning / warning |
 | Simulated data | `simulated` | ink-muted / ink-muted |
 
 ```tsx

@@ -1,6 +1,6 @@
 # LLD: UI (screens for FR1 to FR4, and the Billing slot), proposed
 
-Status: proposed for task U2. Nothing in this file is built yet. Where this file and the code differ, the code wins.
+Status: proposed for task U2. U3 (shell, step indicator, unclear badge) is built; U4 to U6 are not. Where this file and the code differ, the code wins.
 
 Sources: `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN.md`, `docs/LLD-agreements-evidence.md`,
 `docs/LLD-billing.md` section 17 (BillingPanel boundary only), the five route files under `app/api/contracts` and
@@ -76,7 +76,7 @@ Steps, always all five visible on every page: 1 Agreement, 2 Approve, 3 Evidence
 Step 5 is never marked current: billing progress lives inside BillingPanel and the host page does not read it.
 
 Markup: `<nav aria-label="Progress"><ol>`, one `<li>` per step with its number and label as text. The current step has
-`aria-current="step"` and ink text with a brass underline rule; steps before it show a check icon plus the visually
+`aria-current="step"` and semibold ink text (`font-semibold`) with a brass underline rule; steps before it show a check icon plus the visually
 hidden text "completed"; later steps use `text-ink-muted`. State is never shown by colour alone.
 
 ## 4. Data access and component boundaries

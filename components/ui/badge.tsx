@@ -32,6 +32,8 @@ const badgeVariants = cva(
         // Provenance stamps
         manual: cn(stamp, "border-brass text-brass-ink"),
         verified: cn(stamp, "border-success text-success"),
+        // Same colour as REDUCED; the text "Unclear" tells them apart.
+        unclear: cn(stamp, "border-warning text-warning"),
         simulated: cn(stamp, "border-ink-muted text-ink-muted"),
       },
     },
