@@ -1,5 +1,5 @@
 // Zod schemas for the agreement approval request body (FR2). Unknown keys are
-// stripped (not rejected). Rates are integer cents.
+// stripped (not rejected). Rates are integer cents. Currency must be "USD".
 import { z } from "zod";
 
 export const MAX_RATE_CENTS = 1_000_000;
@@ -16,7 +16,13 @@ const ClausesSchema = z.object({
 
 export const ApprovalBodySchema = z.object({
   customerName: z.string().trim().min(1).max(MAX_CUSTOMER_NAME_CHARS),
-  currency: z.string().regex(/^[A-Z]{3}$/, "Currency must be 3 uppercase letters"),
+  // MVP: billing supports USD only (FR7), so only USD agreements can be approved.
+  currency: z.literal("USD", {
+    error: (issue) =>
+      issue.input === undefined
+        ? "Currency is required."
+        : "Only USD agreements can be approved in this version.",
+  }),
   fullRateCents: z.number().int().min(1).max(MAX_RATE_CENTS),
   reducedRateCents: z.number().int().min(1).max(MAX_RATE_CENTS),
   // z.number() already rejects NaN and Infinity in Zod 4.

@@ -62,7 +62,7 @@ All errors are `{ "error": string }` unless shown otherwise. Every route answers
 |---|---|---|---|---|
 | `POST /api/contracts` | 201 | 400 no multipart form, no `file` field, empty file, not a PDF (declared type or magic bytes); 413 over 4 MB (Content-Length or file size); 502 PDF text extraction or model call failed; 500 | multipart, `file` = PDF | `{ id, terms, unclearFields, unverifiedClauses, canApprove }`; each term `{ value, clause, status: "found"\|"unclear", verified, problem? }`, rates in integer cents |
 | `GET /api/contracts/:id` | 200 | 404 not found; 500 stored clauses unreadable | none | `{ id, status, terms, unclearFields, canApprove, approvedAt (ISO UTC or null), shipmentId (null until approved) }` |
-| `POST /api/contracts/:id/approve` | 200 | 400 invalid JSON or body (message lists Zod issues); 404 not found; 409 already approved (including a lost race); 422 `{ problems: string[] }` from resolveApproval; 500 stored clauses unreadable | JSON `{ customerName (1 to 120 chars, trimmed), currency /^[A-Z]{3}$/, fullRateCents int 1..1,000,000, reducedRateCents int 1..1,000,000, shockLimitG >0..1000, tiltCounts bool, clauses?: { <term>?: string } }`; unknown keys stripped | `{ agreementId, customerId, shipmentId }` |
+| `POST /api/contracts/:id/approve` | 200 | 400 invalid JSON or body (message lists Zod issues), including a currency other than `"USD"` (`currency: Only USD agreements can be approved in this version.`); 404 not found; 409 already approved (including a lost race); 422 `{ problems: string[] }` from resolveApproval; 500 stored clauses unreadable | JSON `{ customerName (1 to 120 chars, trimmed), currency "USD" only (exact, case-sensitive), fullRateCents int 1..1,000,000, reducedRateCents int 1..1,000,000, shockLimitG >0..1000, tiltCounts bool, clauses?: { <term>?: string } }`; unknown keys stripped | `{ agreementId, customerId, shipmentId }` |
 | `POST /api/shipments/:id/evidence` | 201 | 400 no multipart form, no `file` field, empty file; 413 over 1 MiB; 404 shipment not found; 409 agreement not approved, or evidence already uploaded; 422 `{ error, rows? }` file rejected (see section 4); 500 approved agreement missing rating terms | multipart, `file` = CSV with header `carton_id,recorded_at,shock_g,tilted` (extra columns ignored) | `{ shipmentId, status: "RATED", counts: { full, reduced, review }, cartons: [{ cartonId, result, reason }] sorted by cartonId, rejectedRows: [{ row, cartonId, reason }] }` |
 | `GET /api/shipments/:id` | 200 | 404 not found; 500 | none | `{ id, status, agreementId, customerName, currency, rates: { fullRateCents, reducedRateCents }, counts, cartons }`; no invoice fields |
 
@@ -89,7 +89,7 @@ Note: the two transaction invariants were verified manually with curl against th
 - Rates and currency are on the approved `Agreement` (`fullRateCents`, `reducedRateCents`, `currency`); they are non-null once `status` is `APPROVED`.
 - Billing must update: `Outbox.sentAt` (or `Outbox.error` on failure) per row, and `Shipment.status` from `RATED` onwards (`METERED`, `INVOICED`, `PAID`, `FAILED`). This half never writes those.
 - Stripe customer name: `Customer.name` holds the real business name. When billing creates the Stripe customer in the shared account, it must prefix the name with `arrivewhole-` (AGENTS.md).
-- Currency gap: approval accepts any 3-letter code (`/^[A-Z]{3}$/`), but billing requires USD (FR7). An agreement in another currency can be approved and rated today. See section 6 for the proposed fix.
+- Currency: `ApprovalBodySchema` accepts only `"USD"`, so every approved `Agreement` has `currency` `USD`, matching billing's USD requirement (FR7). A non-USD body gets 400 before any database read.
 
 ## 6. Known limitations
 
@@ -100,6 +100,7 @@ Note: the two transaction invariants were verified manually with curl against th
 - The PDF must be declared as `application/pdf`; a client that sends `application/octet-stream` gets 400.
 - A missing or non-numeric Content-Length header passes the early check, so the multipart body is read into memory before the file size check runs.
 - REVIEW cartons cannot be resolved later: there is no route to re-rate or correct a shipment once it is `RATED`.
-- Currency: approval accepts any 3-letter code. Proposed fix: restrict `currency` in `ApprovalBodySchema` to `USD` for the MVP. Not yet changed.
+- Currency is restricted to USD for the MVP: `ApprovalBodySchema` accepts only `"USD"`, and any other value gets 400. Submitting USD against a draft whose extracted currency is another code or unclear still needs a pasted clause from the agreement that supports it (`resolveApproval`).
+- Extraction still accepts any 3-letter currency code, so a non-USD draft can show `canApprove: true` in the `POST /api/contracts` and `GET /api/contracts/:id` responses and then receive 400 on approve. The approval screen must show that 400 message to the reviewer.
 - `maxDuration` (60 s and 30 s) is enforced only on Vercel. The evidence transaction timeout is 15 s, sized for 5,000 rows (up to 15,000 inserts).
 - No service-level or route-level tests; the transaction behaviour is covered only by the manual check in section 4.

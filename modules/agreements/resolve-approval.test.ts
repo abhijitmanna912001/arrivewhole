@@ -232,6 +232,44 @@ describe("resolveApproval: terms entered by a person", () => {
     expect(result.clauses.currency.enteredByPerson).toBe(true);
   });
 
+  describe.each([
+    ["a non-USD draft currency", found("EUR", "All amounts in this agreement are stated in EUR.")],
+    ["an unclear draft currency", unclear<string>("Prices are in dollars.")],
+  ])("submitting USD against %s", (_label, draftCurrency) => {
+    it("needs a pasted clause", () => {
+      const problems = expectProblems(
+        resolveApproval(draft({ currency: draftCurrency }), SOURCE, submit()),
+      );
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toMatch(/^Currency:/);
+    });
+
+    it("rejects a clause that is not in the agreement", () => {
+      const problems = expectProblems(
+        resolveApproval(
+          draft({ currency: draftCurrency }),
+          SOURCE,
+          submit({ clauses: { currency: "All amounts are in US dollars." } }),
+        ),
+      );
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toMatch(/^Currency: the sentence you pasted does not appear/);
+    });
+
+    it("accepts a clause from the agreement that supports USD", () => {
+      const result = expectOk(
+        resolveApproval(
+          draft({ currency: draftCurrency }),
+          SOURCE,
+          submit({ clauses: { currency: CLAUSES.currency } }),
+        ),
+      );
+      expect(result.terms.currency).toBe("USD");
+      expect(result.clauses.currency.clause).toBe(CLAUSES.currency);
+      expect(result.clauses.currency.enteredByPerson).toBe(true);
+    });
+  });
+
   it("saves the clause trimmed", () => {
     const result = expectOk(
       resolveApproval(
@@ -286,10 +324,13 @@ describe("resolveApproval: several problems at once", () => {
   it("reports every problem, not just the first", () => {
     const problems = expectProblems(
       resolveApproval(
-        draft({ tiltCounts: unclear() }),
+        draft({
+          currency: found("EUR", "All amounts in this agreement are stated in EUR."),
+          tiltCounts: unclear(),
+        }),
         SOURCE,
         submit({
-          currency: "EUR", // changed, no clause
+          currency: "USD", // differs from the draft's EUR, no clause
           fullRateCents: 200, // changed, clause not in agreement
           reducedRateCents: 200, // not below full rate, clause is real
           tiltCounts: false, // unclear in draft, no clause
