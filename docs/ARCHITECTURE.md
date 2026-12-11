@@ -82,5 +82,23 @@ Every id is a String uuid. Every model has createdAt. Enum values are uppercase 
 - POST /api/shipments/:id/send-usage
 - POST /api/webhooks/stripe
 
+## UI
+Proposed, not built yet. Detail: docs/LLD-ui.md.
+- Pages: / (upload agreement, FR1), /agreements/[id] (review and approve, FR1 and FR2),
+  /shipments/[id] (evidence, results and Billing, FR3 and FR4; FR5 to FR8 inside BillingPanel).
+- Shell: app/layout.tsx renders components/app-shell.tsx for every page: paper background over the full viewport,
+  a slim top bar with "ArriveWhole" and the Simulated data badge, and one centred container (max-w-4xl, 56rem).
+  Each page renders components/step-indicator.tsx (1 Agreement, 2 Approve, 3 Evidence, 4 Results, 5 Billing) under the top bar.
+- Data: page.tsx files are thin server components. Client components call the API routes above with fetch.
+  No page or component calls a service or the database, and none holds business rules.
+- Results show per-carton rates and an expected subtotal for display only (helpers in lib/, where Vitest runs).
+  The invoice amount comes from Stripe and is shown only in BillingPanel.
+- /shipments/[id] also calls GET /api/contracts/:id to show the reduced rate, shock limit and tilt clauses once
+  ("Rules applied") above the carton table, because the per-carton reason does not contain a clause. No API change.
+- Billing slot: app/shipments/[id]/page.tsx (Abhijit) mounts <BillingPanel shipmentId={id} /> (Garvit) under a "Billing"
+  heading. BillingPanel takes only shipmentId and calls its own routes.
+- Access: in deployed environments a proxy can answer 401, 403 or 503 for any page or API route; client fetch calls
+  show "Access problem". Local development stays open.
+
 ## Handoff
 Abhijit's code writes Outbox rows. Garvit's code reads unsent rows and sends them to Stripe.
