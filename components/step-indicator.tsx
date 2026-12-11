@@ -17,7 +17,7 @@ function StepIndicator({ current }: { current: 1 | 2 | 3 | 4 | 5 }) {
   return (
     <nav aria-label="Progress">
       {/* items-start keeps the text aligned although only the current step has a bottom rule */}
-      <ol className="flex flex-wrap items-start gap-x-4 gap-y-2 text-sm">
+      <ol className="flex flex-wrap items-start gap-x-6 gap-y-2 text-sm sm:gap-x-10">
         {STEPS.map((step) => {
           const isCurrent = step.number === current
           const isCompleted = step.number < current
@@ -27,7 +27,7 @@ function StepIndicator({ current }: { current: 1 | 2 | 3 | 4 | 5 }) {
               key={step.number}
               aria-current={isCurrent ? "step" : undefined}
               className={cn(
-                "inline-flex items-center gap-1.5 whitespace-nowrap",
+                "inline-flex items-center gap-2 whitespace-nowrap",
                 isCurrent && "border-b-2 border-brass pb-0.5 font-semibold text-ink",
                 isCompleted && "text-ink",
                 !isCurrent && !isCompleted && "text-ink-muted"

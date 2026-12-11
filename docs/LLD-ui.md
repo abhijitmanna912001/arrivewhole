@@ -48,12 +48,14 @@ Layout rules:
   overscroll also shows paper; `<body>` keeps `min-h-full flex flex-col bg-background text-foreground`.
 - No coloured side panels, no second background colour behind the content.
 - Top bar: a `<header>` with a 1px `border-b border-rule`, full width. Its inner row uses the same container as the
-  content (`mx-auto w-full max-w-6xl px-4 sm:px-6`, `max-w-6xl` is 72rem), with "ArriveWhole" on the left as a link to
+  content (`mx-auto w-full max-w-[96rem] px-4 sm:px-6 lg:px-10`, full width up to a cap of 96rem), with "ArriveWhole" on the left as a link to
   `/` (`font-serif font-semibold text-xl tracking-tight`) and `<SimulatedBadge />` on the right. The top bar holds nothing else.
-- Content: `<main id="main" className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6">`. Each page renders its
+- Content: `<main id="main" className="mx-auto w-full max-w-[96rem] flex-1 px-4 py-8 sm:px-6 lg:px-10">`. Each page renders its
   `StepIndicator` first, then one `h1`, then its sections. Section headings use `rule-double`.
 - Readable text: long paragraphs inside screens keep a readable line length (`max-w-prose`, about 65ch). Tables, cards
   and the Billing slot use the full container width.
+- Wide screens: content uses multi-column layouts instead of a single narrow column (for example value and quoted
+  clause side by side on the agreement review page), while paragraphs still keep a readable line length (`max-w-prose`).
 - Skip link: the first focusable element is "Skip to main content", visually hidden until focused, pointing at `#main`.
 
 `/`, `/agreements/[id]` and `/shipments/[id]` all render inside this shell through `app/layout.tsx`. No page adds its own
@@ -80,6 +82,9 @@ Step 5 is never marked current: billing progress lives inside BillingPanel and t
 Markup: `<nav aria-label="Progress"><ol>`, one `<li>` per step with its number and label as text. The current step has
 `aria-current="step"` and semibold ink text (`font-semibold`) with a brass underline rule; steps before it show a check icon plus the visually
 hidden text "completed"; later steps use `text-ink-muted`. State is never shown by colour alone.
+
+Spacing: the list is `flex flex-wrap items-start` with `gap-x-6` between steps below `sm`, `gap-x-10` (2.5rem) from `sm`,
+and `gap-y-2` between wrapped rows. Inside a step, `gap-2` (0.5rem) separates the number and the label.
 
 ## 4. Data access and component boundaries
 
@@ -701,7 +706,8 @@ inside its own Alert (section 7) and does not hide the results. BillingPanel sho
 
 ## 12. Responsive
 
-- Minimum width 320px. Container `max-w-6xl`, `px-4` below `sm`, `px-6` from `sm`.
+- Minimum width 320px. Container full width up to `max-w-[96rem]` (96rem), `px-4` below `sm`, `px-6` from `sm`,
+  `px-10` from `lg`.
 - Top bar: one row; the product name and badge never wrap into each other (`flex items-center justify-between gap-4`).
 - Step indicator: all five steps stay visible; on narrow screens the list wraps (`flex flex-wrap gap-x-4 gap-y-2`)
   rather than hiding labels.

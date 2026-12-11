@@ -87,7 +87,7 @@ Proposed, not built yet. Detail: docs/LLD-ui.md.
 - Pages: / (upload agreement, FR1), /agreements/[id] (review and approve, FR1 and FR2),
   /shipments/[id] (evidence, results and Billing, FR3 and FR4; FR5 to FR8 inside BillingPanel).
 - Shell: app/layout.tsx renders components/app-shell.tsx for every page: paper background over the full viewport,
-  a slim top bar with "ArriveWhole" and the Simulated data badge, and one centred container (max-w-6xl, 72rem).
+  a slim top bar with "ArriveWhole" and the Simulated data badge, and one centred container (full width up to max-w-[96rem], padding px-4, sm:px-6, lg:px-10).
   Each page renders components/step-indicator.tsx (1 Agreement, 2 Approve, 3 Evidence, 4 Results, 5 Billing) under the top bar.
 - Data: page.tsx files are thin server components. Client components call the API routes above with fetch.
   No page or component calls a service or the database, and none holds business rules.
