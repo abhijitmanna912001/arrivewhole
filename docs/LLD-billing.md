@@ -592,7 +592,7 @@ show (overcount, invoice mismatch) come back from the POST that finds them.
 
 ## 16. Access control
 
-Agreed for the MVP: one shared HTTP Basic credential. No login UI, no viewer or operator roles. Implemented in step R1
+Agreed for the MVP: one shared HTTP Basic credential. No login UI, no viewer or operator roles. To be implemented in step R1
 (`lib/access.ts`, `proxy.ts`); the billing routes that call it come in R5 to R7.
 
 | Item | Rule |
@@ -682,12 +682,13 @@ deployment and needs the credential and `APP_BASE_URL` (or 503). Remove that lin
 | Signing secrets | The CLI secret and the endpoint secret are different values; each lives in exactly one place and is never committed. |
 | Preview deployments | Receive no webhooks and stay behind Vercel's protection. |
 
-**Sandbox ownership.** Abhijit reports that the organisers' email of 8 December states that each invitation creates an individual
-Stripe account with one sandbox; this is recorded as the organiser allocation described by a teammate (the email itself is not
-in the repository). The organisers' short guide likewise tells each participant to open their "assigned account". AGENTS.md on
-`main` (as of `2382a22`) still says the account is shared with other teams, and Abhijit's correction has not landed yet. Until
-it lands, the restrictive AGENTS.md rules stay in force: the `arrivewhole-` prefix, synthetic customers, touching only our own
-objects, no account settings, no deletion, no key rotation.
+**Sandbox ownership.** Each participant has their own Stripe sandbox, and the demo uses Garvit's (AGENTS.md, corrected on `main`
+in `84c6f2d`). This follows the organisers' email of 8 December as described by Abhijit: each invitation creates an individual
+Stripe account with one sandbox (the email itself is not in the repository; the organisers' short guide likewise refers to each
+participant's "assigned account"). The other AGENTS.md rules are unchanged and still apply: test keys and webhook secrets only in
+local `.env` files and Vercel environment variables, the `arrivewhole-` prefix, synthetic customers, touching only our own
+objects, no account settings, no deletion, no key rotation. The gate report and runbook still describe the sandbox as shared;
+they are historical records of G1 to G5 and the rules they followed remain a subset of the current ones.
 
 **Webhook path.** A registered sandbox HTTPS endpoint is preferred; Stripe CLI forwarding is the fallback. Registering the endpoint
 creates an account-level object, so it is **not done in R1** and needs explicit team approval at R9.
@@ -778,8 +779,8 @@ These come from earlier reviews and must be met, with tests, in the step named. 
   impossible by construction, but if one happens under the CLI it needs manual review.
 - **Origin checks** are not comprehensive CSRF protection (section 16).
 - **Shared credential**: no per-user audit or roles.
-- **Sandbox ownership** (section 18): the organiser allocation is reported as individual, but AGENTS.md still says shared until
-  Abhijit's correction lands; the restrictive rules apply meanwhile.
+- **Sandbox ownership** (section 18): settled in AGENTS.md (`84c6f2d`) as an individual sandbox, based on the organiser email
+  as reported by Abhijit.
 - **Customer window.** A customer must be created within 23 hours of its test clock; otherwise checkout needs manual review.
 - **`vercel env pull`** makes a local run look deployed (section 16).
 - **Not verified in the gate:** application concurrency, the compare-and-set recovery paths, a past `frozen_time`, and redelivery
@@ -819,7 +820,8 @@ These come from earlier reviews and must be met, with tests, in the step named. 
   money-bearing step runs against an ambiguous customer; orphan handling is an exceptional operator procedure.
 - Access control applies to deployments only (`VERCEL` or `APP_DEPLOYED`); `NODE_ENV` is no longer used, so local `next start`
   stays open. Trusted origins come from configuration, never from request headers. The helper contract is in section 16.
-- Sandbox ownership recorded as the organiser allocation reported by Abhijit; restrictive rules kept until AGENTS.md changes.
+- Sandbox ownership: each participant has their own sandbox and the demo uses Garvit's (AGENTS.md `84c6f2d`, from the organiser
+  email as reported by Abhijit); the other AGENTS.md Stripe rules still apply.
 - Abhijit's five routes keep their successful contracts but may answer 401, 403 or 503 in a deployment.
 - `/shipments/[id]` mounts `<BillingPanel shipmentId={shipmentId} />`.
 - Review findings carried into R5 to R7 (section 20.1): exact-claim Outbox writes, snapshot-bound adoption, split invoice checks,
