@@ -564,9 +564,23 @@ export async function applyCheckoutCompleted(
     return notApplied("PAYMENT_METHOD_CONFLICT", "A different default payment method is already set.");
   }
   if (currentDefault === null) {
-    const updated = await deps.stripe.setCustomerDefaultPaymentMethod(stripeCustomerId, paymentMethodId, {
-      idempotencyKey: `aw-pm-${customer.id}-${intent.id}`,
-    });
+    // One deterministic key per customer, with the payment method as its parameter. Two
+    // completions that both read "no default" race here: Stripe applies the first and answers
+    // the second (same key, different parameters) with an idempotency error, so the second
+    // can never replace the first while the key is retained (at least 24 hours). By then the
+    // first completion has set paymentMethodSavedAt, and any later completion is record-only.
+    let updated: Awaited<ReturnType<StripePort["setCustomerDefaultPaymentMethod"]>>;
+    try {
+      updated = await deps.stripe.setCustomerDefaultPaymentMethod(stripeCustomerId, paymentMethodId, {
+        idempotencyKey: `aw-pm-${customer.id}`,
+      });
+    } catch (error) {
+      if (isStripeSdkError(error) && classifyStripeError(error).kind === "IDEMPOTENCY_CONFLICT") {
+        console.error(`Customer ${customer.id}: another completion set the default payment method first; not replaced.`);
+        return notApplied("PAYMENT_METHOD_CONFLICT", "Another completion set the default payment method.");
+      }
+      throw error;
+    }
     if (idOf(updated.invoice_settings?.default_payment_method ?? null) !== paymentMethodId) {
       return notApplied("PAYMENT_METHOD_NOT_CONFIRMED", "Stripe did not confirm the default payment method.");
     }

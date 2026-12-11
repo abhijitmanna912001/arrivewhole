@@ -397,7 +397,7 @@ describe("applyCheckoutCompleted", () => {
     expect(await applyCheckoutCompleted({ id: "evt_1", sessionId: "cs_1" }, d)).toEqual({ status: 200, body: { received: true } });
     expect(calls[0]).toEqual({
       method: "setCustomerDefaultPaymentMethod",
-      args: ["cus_ours", "pm_synthetic", { idempotencyKey: `aw-pm-${CUSTOMER}-seti_synthetic` }],
+      args: ["cus_ours", "pm_synthetic", { idempotencyKey: `aw-pm-${CUSTOMER}` }],
     });
     expect(stored.savedAt).toEqual(NOW);
     expect(stored.events.has("evt_1")).toBe(true);
@@ -453,6 +453,79 @@ describe("applyCheckoutCompleted", () => {
     })) as unknown as StripePort["retrieveCheckoutSessionWithSetupIntent"];
     expect((await applyCheckoutCompleted({ id: "evt_7", sessionId: "cs_7" }, d)).status).toBe(200);
     expect(stored.events.size).toBe(0);
+  });
+});
+
+describe("concurrent checkout completions (finding D)", () => {
+  // A fake Stripe that keeps Stripe's idempotency rule: the same key with different
+  // parameters is refused (StripeIdempotencyError). Both handlers read the customer
+  // before either writes (a barrier), so both see no default payment method.
+  function racingWorld() {
+    let defaultPm: string | null = null;
+    const keys = new Map<string, string>();
+    let reads = 0;
+    let release: () => void = () => {};
+    const bothRead = new Promise<void>((resolve) => (release = resolve));
+    const intents: Record<string, { id: string; pm: string }> = { cs_A: { id: "seti_A", pm: "pm_A" }, cs_B: { id: "seti_B", pm: "pm_B" } };
+    const sets: string[] = [];
+    const stripe = {
+      retrieveCheckoutSessionWithSetupIntent: async (id: string) => ({
+        id, mode: "setup", status: "complete", customer: "cus_ours", metadata: { arrivewhole_shipment_id: SHIPMENT },
+        setup_intent: { id: intents[id].id, status: "succeeded", payment_method: intents[id].pm },
+      }),
+      retrieveCustomerOrNull: async () => {
+        const snapshot = defaultPm;
+        reads += 1;
+        if (reads === 2) release();
+        await bothRead;
+        return { id: "cus_ours", invoice_settings: { default_payment_method: snapshot } };
+      },
+      setCustomerDefaultPaymentMethod: async (_cus: string, pm: string, options: { idempotencyKey: string }) => {
+        const previous = keys.get(options.idempotencyKey);
+        if (previous !== undefined && previous !== pm) {
+          throw { type: "StripeIdempotencyError", statusCode: 400, message: "Keys for idempotent requests can only be used with the same parameters" };
+        }
+        if (previous === undefined) {
+          keys.set(options.idempotencyKey, pm);
+          defaultPm = pm;
+          sets.push(pm);
+        }
+        return { id: "cus_ours", invoice_settings: { default_payment_method: keys.get(options.idempotencyKey) } };
+      },
+    } as unknown as StripePort;
+    return { stripe, sets, defaultPm: () => defaultPm };
+  }
+
+  it("two completions with different payment methods: exactly one is applied and recorded; the canonical one is never replaced", async () => {
+    const race = racingWorld();
+    const d: BillingDeps = { store: fakeStore(context(), stored), stripe: race.stripe, now: () => NOW, env: ENV };
+    const [a, b] = await Promise.all([
+      applyCheckoutCompleted({ id: "evt_A", sessionId: "cs_A" }, d),
+      applyCheckoutCompleted({ id: "evt_B", sessionId: "cs_B" }, d),
+    ]);
+    const statuses = [a.status, b.status].sort();
+    expect(statuses).toEqual([200, 503]);
+    const winner = a.status === 200 ? "A" : "B";
+    expect(race.sets).toEqual([`pm_${winner}`]);
+    expect(race.defaultPm()).toBe(`pm_${winner}`);
+    expect([...stored.events]).toEqual([`evt_${winner}`]);
+    expect(stored.savedAt).toEqual(NOW);
+    expect((a.status === 503 ? a : b).body).toMatchObject({ code: "PAYMENT_METHOD_CONFLICT" });
+  });
+
+  it("the loser's redelivery after the winner was recorded is record-only and changes nothing", async () => {
+    const race = racingWorld();
+    const d: BillingDeps = { store: fakeStore(context(), stored), stripe: race.stripe, now: () => NOW, env: ENV };
+    await Promise.all([
+      applyCheckoutCompleted({ id: "evt_A", sessionId: "cs_A" }, d),
+      applyCheckoutCompleted({ id: "evt_B", sessionId: "cs_B" }, d),
+    ]);
+    const canonical = race.defaultPm();
+    const loser = canonical === "pm_A" ? { id: "evt_B", sessionId: "cs_B" } : { id: "evt_A", sessionId: "cs_A" };
+    expect((await applyCheckoutCompleted(loser, d)).status).toBe(200);
+    expect(race.defaultPm()).toBe(canonical);
+    expect(race.sets).toHaveLength(1);
+    expect(stored.events.has(loser.id)).toBe(true);
   });
 });
 
