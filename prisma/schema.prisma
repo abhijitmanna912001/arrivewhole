@@ -60,6 +60,12 @@ model Customer {
   createdAt        DateTime @default(now())
   updatedAt        DateTime @updatedAt
 
+  // Billing (LLD-billing section 4). Nullable, no default: existing rows stay NULL.
+  // Unique so no two customers can claim the same test clock. NULLs do not conflict.
+  stripeTestClockId    String?   @unique
+  // Set only by a verified checkout.session.completed webhook, never by a redirect.
+  paymentMethodSavedAt DateTime?
+
   shipments Shipment[]
 }
 
@@ -70,6 +76,13 @@ model Shipment {
   status      ShipmentStatus @default(DRAFT)
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
+
+  // Billing (LLD-billing section 4). Nullable, no default: existing rows stay NULL.
+  // Unique so an invoice event maps to exactly one shipment. NULLs do not conflict.
+  stripeSubscriptionId String?   @unique
+  // Subscription service period (UTC), stored once.
+  billingPeriodStart   DateTime?
+  billingPeriodEnd     DateTime?
 
   agreement  Agreement   @relation(fields: [agreementId], references: [id])
   customer   Customer    @relation(fields: [customerId], references: [id])
@@ -121,6 +134,10 @@ model Outbox {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
+  // Billing (LLD-billing section 4). Both set once, before the first send, and never reset.
+  meterTimestamp DateTime?
+  firstAttemptAt DateTime?
+
   ratedLine RatedLine @relation(fields: [ratedLineId], references: [id])
 }
 
@@ -134,6 +151,11 @@ model Invoice {
   hostedUrl       String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+
+  // Billing (LLD-billing section 4). Integer cents; reconciledAt is set by close-period.
+  amountPaidCents      Int?
+  amountRemainingCents Int?
+  reconciledAt         DateTime?
 
   shipment Shipment @relation(fields: [shipmentId], references: [id])
 }

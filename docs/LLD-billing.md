@@ -4,7 +4,7 @@ Status: **agreed reduced design, revision 4.** Abhijit (FR1 to FR4 owner) review
 `2382a22`), including the ten schema fields in section 4. Revision 4 is a focused clarification, not a redesign: the seven
 routes, one canonical Stripe customer per shipment, deployed-only access control, sandbox ownership, API contract wording, the
 page that mounts `BillingPanel`, and the review findings carried into R5 to R7. It adds no schema field. Step R1 (access control)
-is the first implementation step; everything from R2 on is not implemented yet. Each step in section 20 is one small change,
+is the first implementation step and R2 adds the section 4 schema; everything from R3 on is not implemented yet. Each step in section 20 is one small change,
 reviewed before it starts. Changes from revision 3 are listed in appendix B, and from revision 2 in appendix A.
 
 The design builds on the isolated Stripe sandbox gate (G1 to G5, commit `65a3284`, `docs/stripe-gate-report.md`). Every claim is
@@ -97,7 +97,18 @@ Import rules: `billing` and `invoices` expose only their `service.ts`; the webho
 ## 4. Schema: the ten agreed fields
 
 Additive only. Every field is nullable, so existing rows and Abhijit's code keep working. No other field, table or enum is added.
-`ShipmentStatus` is unchanged. **This revision does not modify `prisma/schema.prisma`**; the migration is step R2.
+`ShipmentStatus` is unchanged. Step R2 adds exactly these ten fields to `prisma/schema.prisma`, in migration
+`prisma/migrations/20261211182052_add_reduced_billing_schema`: ten nullable `ADD COLUMN`s and two `CREATE UNIQUE INDEX`es,
+with no default, backfill or other change. Applying it to production needs Abhijit's separate approval after review.
+
+The two unique indexes are ordinary PostgreSQL unique indexes (not `NULLS NOT DISTINCT`): any number of rows may hold NULL,
+and a non-null value may appear only once.
+
+- `Customer.stripeTestClockId`: two customers cannot reference the same test clock, so a clock has one unambiguous local
+  owner and advancing it cannot move another customer's billing. It does not stop Stripe from creating a duplicate clock;
+  lookup-before-create, idempotency keys and manual review (section 6) still handle that.
+- `Shipment.stripeSubscriptionId`: two shipments cannot reference the same subscription, so an invoice or payment event maps
+  to exactly one shipment. It does not replace Stripe idempotency or the compare-and-set writes in section 6.
 
 ```prisma
 model Customer {
