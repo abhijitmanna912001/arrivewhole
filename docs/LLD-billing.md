@@ -1,9 +1,11 @@
-# LLD: billing (FR5 to FR8), revision 3 (reduced design)
+# LLD: billing (FR5 to FR8), revision 4 (reduced design)
 
-Status: **agreed reduced design, revision 3. Nothing in it is implemented in the application yet.** Abhijit (FR1 to FR4 owner)
-reviewed PR #1 and agreed to this reduced design, including the ten schema fields in section 4. Each implementation step in
-section 20 is still one small change, reviewed before it starts. Revision 3 supersedes revision 2 (commit `777225b`); the
-differences are listed in appendix A.
+Status: **agreed reduced design, revision 4.** Abhijit (FR1 to FR4 owner) reviewed and merged revision 3 (PR #1, merge commit
+`2382a22`), including the ten schema fields in section 4. Revision 4 is a focused clarification, not a redesign: the seven
+routes, one canonical Stripe customer per shipment, deployed-only access control, sandbox ownership, API contract wording, the
+page that mounts `BillingPanel`, and the review findings carried into R5 to R7. It adds no schema field. Step R1 (access control)
+is the first implementation step; everything from R2 on is not implemented yet. Each step in section 20 is one small change,
+reviewed before it starts. Changes from revision 3 are listed in appendix B, and from revision 2 in appendix A.
 
 The design builds on the isolated Stripe sandbox gate (G1 to G5, commit `65a3284`, `docs/stripe-gate-report.md`). Every claim is
 tagged:
@@ -58,10 +60,13 @@ roles, and everything in section 21 (deferred).
 4. **Look up before create.** Every create first runs a list lookup for an object we already made. A lookup that **finds** our
    object is conclusive and the object is adopted. A lookup that finds **nothing** is never treated as proof that an earlier
    uncertain request had no effect.
-5. **Money-inert versus money-bearing objects.** A duplicate of a money-inert object (test clock, customer, setup-mode Checkout
-   Session) cannot charge or bill anything, so it may be created again when its idempotency key may have expired. A
-   money-bearing write (subscription, meter event, clock advance) is never repeated once its idempotency or identifier protection
-   may have lapsed. It fails closed for manual review instead.
+5. **One canonical object per role; duplicates are not normal behaviour.** Each shipment has exactly one canonical Stripe
+   customer, test clock and subscription. Stripe keeps idempotency keys for a finite time (at least 24 hours), and a lookup that
+   finds nothing after an uncertain request is not proof that nothing was created. So a create is repeated only while its key is
+   certainly still retained (section 6.3). Outside that window the app stops for manual review instead of creating again. If a
+   lookup finds more than one matching object, the app stops for manual review; it never adopts one automatically. Only a
+   setup-mode Checkout Session, which cannot charge or bill, may be replaced by a new one, and only under the rules in section 7.
+   Orphan handling is an exceptional operator procedure (section 6.6), never an automatic feature.
 6. **Fail closed by re-derivation.** There is no stored alert column (deferred). Every action re-runs its checks against the
    database and Stripe on every call. A condition that requires manual review therefore keeps blocking until a person resolves
    it, because the same checks find it again.
@@ -159,10 +164,10 @@ worked in the gate. Every name carries the `arrivewhole-` prefix and every objec
 
 | Object | Class | Idempotency key | Immutable parameters (derived from) | Lookup before create |
 |---|---|---|---|---|
-| Test clock | money-inert | `aw-clock-<customerId>` | `name: "arrivewhole-<customerId>"`; `frozen_time: floorToMinute(Shipment.createdAt)` (stored at approval, never changes) | List test clocks, match `name` exactly |
-| Customer | money-inert until a subscription exists | `aw-cus-<customerId>` | `name: "arrivewhole-<Customer.name>"`, `test_clock`, `metadata: { app, synthetic, arrivewhole_customer_id, arrivewhole_shipment_id }` | List customers on the clock (`test_clock` filter), match `metadata.arrivewhole_customer_id` |
-| Checkout Session | money-inert (setup mode cannot charge) | `aw-cs-<shipmentId>-<windowStart>` | `mode: "setup"`, `currency: "usd"`, card only, `customer`, fixed `success_url`/`cancel_url`, `expires_at: windowStart + 3600`, `metadata: { app, arrivewhole_shipment_id }`; `windowStart` = the current time floored to 30 minutes | List the customer's Checkout Sessions, match `metadata.arrivewhole_shipment_id` |
-| Subscription | **money-bearing** | `aw-sub-<shipmentId>` | `customer`, the two fixed price ids, `billing_mode: flexible`, `collection_method: charge_automatically`, `metadata: { app, synthetic, arrivewhole_shipment_id }` | List the customer's subscriptions (`status: all`), match `metadata.arrivewhole_shipment_id` |
+| Test clock | canonical (one per customer) | `aw-clock-<customerId>` | `name: "arrivewhole-<customerId>"`; `frozen_time: floorToMinute(Shipment.createdAt)` (stored at approval, never changes) | List test clocks, match `name` exactly |
+| Customer | **canonical (exactly one per shipment)** | `aw-cus-<customerId>` | `name: "arrivewhole-<Customer.name>"`, `test_clock`, `metadata: { app, synthetic, arrivewhole_customer_id, arrivewhole_shipment_id }` | List customers on the clock (`test_clock` filter), match `metadata.arrivewhole_customer_id` |
+| Checkout Session | replaceable (setup mode cannot charge) | `aw-cs-<shipmentId>-<windowStart>` | `mode: "setup"`, `currency: "usd"`, card only, `customer`, fixed `success_url`/`cancel_url`, `expires_at: windowStart + 3600`, `metadata: { app, arrivewhole_shipment_id }`; `windowStart` = the current time floored to 30 minutes | List the customer's Checkout Sessions, match `metadata.arrivewhole_shipment_id` |
+| Subscription | **canonical, money-bearing** | `aw-sub-<shipmentId>` | `customer`, the two fixed price ids, `billing_mode: flexible`, `collection_method: charge_automatically`, `metadata: { app, synthetic, arrivewhole_shipment_id }` | List the customer's subscriptions (`status: all`), match `metadata.arrivewhole_shipment_id` |
 | Meter event | **money-bearing** | `aw-me-<ratedLineId>` (first attempt); `aw-me-<ratedLineId>-r<claim unix seconds>` (re-attempt) | `event_name` from `Outbox.meter`; `payload: { stripe_customer_id, value: "1" }`; `identifier: RatedLine.id`; `timestamp: Outbox.meterTimestamp` | None per event (Stripe has no per-event lookup). Protected by the identifier; resolved by totals (section 9). |
 | Clock advance (close) | **money-bearing** | `aw-adv-close-<shipmentId>` | `frozen_time: billingPeriodEnd + 60` | Retrieve the clock: `frozen_time ≥ target`, or `advancing` toward this target |
 | Clock advance (collect) | **money-bearing** | `aw-adv-collect-<shipmentId>` | `frozen_time: billingPeriodEnd + 3600 + 300` | Same as above |
@@ -175,12 +180,14 @@ Notes:
   (`MAX_PAST_SECONDS`).
 - **Checkout Session windows.** Stripe requires `expires_at` between 30 minutes and 24 hours after creation. With a 30-minute
   window and `expires_at = windowStart + 3600`, every create in the window gets 30 to 60 minutes. Two requests in the same window
-  send the identical request; requests in later windows may create a new setup session, which is harmless and bounded (section 7).
+  send the identical request. A new session in a later window is created only when no session of this shipment is open or
+  complete (section 7), so at most one session can ever be completed.
 - **Collect target.** **[Verified]** `automatically_finalizes_at` was period end + 1 hour, and advancing about 5 minutes past it
   finalized and collected. The target is derived from the stored period end, and collect checks the invoice's
   `automatically_finalizes_at ≤ target − 60` before advancing (otherwise manual review).
-- **Default payment method.** Set inside the `checkout.session.completed` handler from the session's SetupIntent, then read back.
-  Setting the same value again changes nothing, so it needs no key.
+- **Default payment method.** Set inside the `checkout.session.completed` handler from the session's SetupIntent, then read back,
+  and only for the first verified completion of the shipment (section 13.1, R5 requirement in section 20). A delayed or duplicate
+  completion never replaces the canonical saved payment method.
 
 ## 6. Recovery and concurrency mechanisms
 
@@ -188,8 +195,9 @@ Notes:
 
 1. **Check local state.** If the object id is already stored, use it. Done.
 2. **Look up.** Run the object's lookup (section 5). If exactly one of our objects is found, adopt it with a compare-and-set
-   write (step 5) and stop. More than one: money-inert objects adopt the earliest-created one (the others are harmless orphans,
-   bounded below); a money-bearing object stops with `MANUAL_REVIEW_REQUIRED`.
+   write (step 5) and stop. **More than one: stop with `MANUAL_REVIEW_REQUIRED` (`AMBIGUOUS_OBJECTS`)** for every object type;
+   the app never picks one automatically. Checkout Sessions are the exception described in section 7: several sessions over time
+   are expected, but at most one may be open or complete.
 3. **Decide whether a create is allowed** (section 6.3). If it is not, stop with `MANUAL_REVIEW_REQUIRED`.
 4. **Send** the deterministic key and immutable parameters. The database is not touched during the call.
 5. **Record the result** with a compare-and-set write, for example
@@ -205,7 +213,7 @@ Notes:
 |---|---|---|---|
 | Success | 2xx | Record with compare-and-set | 200 / 202 |
 | `UNCERTAIN` | Timeout, connection error, 5xx, **429**, unknown | Record nothing about the object. The next operator-started call repeats section 6.1 from step 1. No automatic retry loop. | 503 `STRIPE_UNCERTAIN` ("Stripe did not confirm; safe to resume") |
-| `REJECTED` | 4xx validation | The create did not happen. Money-inert: the next call may try again (bounded). Money-bearing: `MANUAL_REVIEW_REQUIRED`. Meter events: `REJECTED_OR_DUPLICATE` (section 8). | 502 `STRIPE_REJECTED` or 409 `MANUAL_REVIEW_REQUIRED` |
+| `REJECTED` | 4xx validation | The create did not happen (a definite rejection, so nothing exists to duplicate). Test clock, customer and Checkout Session: the next operator call may try again with the same key and parameters, which Stripe answers with the same rejection until the cause is fixed. Subscription and clock advance: `MANUAL_REVIEW_REQUIRED`. Meter events: `REJECTED_OR_DUPLICATE` (section 8). | 502 `STRIPE_REJECTED` or 409 `MANUAL_REVIEW_REQUIRED` |
 | `IDEMPOTENCY_CONFLICT` | Same key, different parameters; or the key is in use by a concurrent request | Parameters are immutable, so a true conflict means a bug: `MANUAL_REVIEW_REQUIRED`. A concurrent in-flight request (**[To verify]** its exact code in AT-2) answers `CONCURRENT_REQUEST`; nothing is recorded. | 409 |
 | `AUTH` | 401/403 | Configuration problem. Nothing recorded. | 500 |
 | `NOT_FOUND` | 404 on a lookup or retrieve | Treated as "not found" for lookups (never as proof, see 6.3). | — |
@@ -219,8 +227,9 @@ same identifier (section 8).
 
 | Object | Allowed when | Otherwise |
 |---|---|---|
-| Test clock, customer | Always, because a duplicate is money-inert. At most 3 of our objects with the same name or metadata may exist. | More than 3: `MANUAL_REVIEW_REQUIRED` (something is looping). |
-| Checkout Session | No session for this shipment is `complete`, and none is `open` with more than 2 minutes left. At most 6 sessions per shipment. | Reuse the open one; wait for the webhook if one is complete; more than 6: `MANUAL_REVIEW_REQUIRED`. |
+| Test clock | The lookup found none. No customer, subscription or charge can attach to a clock until its id is stored, and every attempt uses the same key and parameters. | Any match is adopted (one) or stops (several, `AMBIGUOUS_OBJECTS`). A clock found after a duplicate create is an orphan handled only by the exceptional procedure in section 6.6. |
+| Customer | `now < clock.created + 23 h`, where `clock.created` is the stored test clock's Stripe creation time (immutable, retrieved from Stripe). A customer can only be created after its clock exists, so every earlier attempt used the same key inside Stripe's key retention, and a same-key resend returns the original customer. Checkout creates the clock and the customer in the same call, so the window is normally hours wide. | `MANUAL_REVIEW_REQUIRED` (`CUSTOMER_WINDOW_EXPIRED`). The app never creates a second customer, because a negative lookup is not proof. |
+| Checkout Session | No session for this shipment is `complete` or `open` (an open session with 2 minutes or less left is expired through the adapter first; if expiring fails because it completed, the call waits for the webhook). At most 6 sessions per shipment. | Reuse the open one; wait for the webhook if one is complete; more than 6: `MANUAL_REVIEW_REQUIRED`. |
 | Subscription | `now < paymentMethodSavedAt + 23 h`. No subscription create can happen before the card is saved, so every earlier attempt used the same key inside Stripe's 24-hour key retention, and a same-key resend returns the original result. | `MANUAL_REVIEW_REQUIRED` (`SUBSCRIPTION_WINDOW_EXPIRED`). A lookup that finds nothing is not proof, so it is never created after the window. |
 | Meter event | Section 8: only while `firstAttemptAt` is under 23 hours old. | Never resent. Resolved by reconciliation or manual review (section 9). |
 | Clock advance | The clock is `ready`, its `frozen_time` is below the target, and the section 12 safeguards hold. The clock's state is positive evidence, not an absence. | Already at or past the target: success, nothing sent. |
@@ -229,8 +238,8 @@ same identifier (section 8).
 
 | Situation | What happens |
 |---|---|
-| Double click or two tabs on checkout | Same window, same key, identical parameters: Stripe returns the same session to both (or `CONCURRENT_REQUEST` to one). Both compare-and-set writes store the same clock and customer ids. |
-| Two send-usage requests | Each row is claimed with a conditional update (section 8). A row claimed by another request is skipped. If a claim expires and two requests send the same row, Stripe de-duplicates by identifier **[Verified]**. `sentAt` is written only `where sentAt is null`. |
+| Double click or two tabs on checkout | Same window, same key, identical parameters: Stripe returns the same session to both (or `CONCURRENT_REQUEST` to one). Both compare-and-set writes store the same clock and customer ids; a different stored id stops with `MANUAL_REVIEW_REQUIRED`. |
+| Two send-usage requests | Each row is claimed with a conditional update carrying a unique claim token (section 8). A row claimed by another request is skipped. Result writes match the exact claim token, so a request whose claim expired and was taken over writes nothing. If two requests send the same row, Stripe de-duplicates by identifier **[Verified]**. |
 | Two subscription creates | Same key and parameters: one subscription. The compare-and-set write stores it once. |
 | Two close-period or collect requests | Both see the same clock state; both advance with the same key and target, so the clock moves once. The Invoice insert uses the unique `shipmentId` and `stripeInvoiceId`; the loser re-reads and returns the same row. |
 | A webhook and an action at once | Status updates are conditional (`where status = <expected>`), so they cannot overwrite each other's results. |
@@ -240,9 +249,11 @@ same identifier (section 8).
 
 The next operator-started call recovers through section 6.1: the stored id, then the lookup, then the same key. Per object:
 
-- **Clock, customer:** found by lookup and adopted. If not found, created again with the same key; a duplicate is a harmless
-  orphan that Stripe deletes with the clock after 30 days.
-- **Checkout Session:** found by lookup and reused while open. A duplicate setup session cannot charge.
+- **Clock:** found by lookup and adopted. If not found, sent again with the same key and parameters.
+- **Customer:** found by lookup (customers on the stored clock) and adopted. If not found, sent again with the same key only
+  inside the window in section 6.3; after it, manual review. Several matches: manual review.
+- **Checkout Session:** found by lookup and reused while open. A setup session cannot charge, and a new one is created only when
+  none is open or complete.
 - **Subscription:** found by lookup and adopted; if not found inside the window, resent with the same key, which returns the
   original subscription if the first request landed. After the window: manual review.
 - **Meter event:** the row stays UNCERTAIN. It is re-attempted under the same identifier while under 23 hours old, and resolved
@@ -260,7 +271,9 @@ subscription window).
 |---|---|---|
 | `CUSTOMER_HAS_SEVERAL_SHIPMENTS` | every action | Billing cannot run for this customer. Use a new approval. |
 | `PRICING_MISMATCH` (422) | checkout, send-usage | Fix the agreement or the Stripe setup (`scripts/stripe-setup.ts` check). |
-| `TOO_MANY_OBJECTS` | checkout | Inspect the customer's objects in the Stripe Dashboard. |
+| `TOO_MANY_OBJECTS` | checkout | More than 6 Checkout Sessions for the shipment. Inspect them in the Stripe Dashboard. |
+| `AMBIGUOUS_OBJECTS` | checkout, send-usage | More than one clock, customer or subscription matches this shipment. Billing stops; no subscription is created, no usage is sent and no clock is advanced against an ambiguous customer. **Exceptional orphan procedure:** a person identifies the canonical object in the Dashboard, confirms the other has no subscription, payment method or invoice, and records the decision with Abhijit and Garvit before any further step. The app has no automatic orphan handling. If in doubt, re-run the demo on a new shipment. |
+| `CUSTOMER_WINDOW_EXPIRED` | checkout | Look for a customer with `metadata.arrivewhole_customer_id` on the stored clock in the Dashboard. If exactly one exists, the next checkout adopts it by lookup. If none exists, the app never creates one; re-run the demo on a new shipment. |
 | `SUBSCRIPTION_WINDOW_EXPIRED` | send-usage | Look for a subscription with `metadata.arrivewhole_shipment_id` in the Dashboard. If it exists, the next send-usage adopts it by lookup. If not, the app never creates one; re-run the demo on a new shipment. |
 | `STALE_SUBMISSIONS` | reconcile-usage | Compare the meter totals in the Dashboard. If they later reach the expected count, reconcile-usage adopts the rows. The app never resends them. |
 | `USAGE_OVERCOUNT` | reconcile-usage, close-period | Never invoice. Investigate the customer's meter events. |
@@ -278,6 +291,9 @@ subscription window).
    agreement pricing and live meters and prices match `DEMO_PRICES` (otherwise 422 `PRICING_MISMATCH`); `paymentMethodSavedAt`
    is null (otherwise 409 `CARD_ALREADY_SAVED`); the shipment is under 30 days old.
 3. Ensure the test clock, then the customer, then the session, each through section 6.1. At most one create per object per call.
+   The stored `Customer.stripeCustomerId` is the canonical customer; every later step (subscription, usage, clock advances) uses
+   only that id and re-checks, by lookup, that it is still the only customer on the clock with this shipment's metadata. An
+   ambiguous association stops every money-bearing step.
 4. Return 200 `{ url, expiresAt }`. The URL is read from the session when needed and never stored.
 
 A completed session answers 202 `{ state: "WAITING_FOR_CARD_WEBHOOK" }`: no new session is created. "Card saved" is set only by
@@ -299,7 +315,7 @@ set from the SetupIntent and read back, in G4 and G5.
 
      ```sql
      UPDATE "Outbox"
-        SET error = 'SENDING: claimed', "updatedAt" = now(),
+        SET error = 'SENDING: ' || $claimToken, "updatedAt" = now(),
             "meterTimestamp" = COALESCE("meterTimestamp", $periodStartPlus1s),
             "firstAttemptAt" = COALESCE("firstAttemptAt", now())
       WHERE id = $id AND "sentAt" IS NULL
@@ -308,15 +324,18 @@ set from the SetupIntent and read back, in G4 and G5.
              OR (error LIKE 'SENDING:%' AND "updatedAt" < now() - interval '90 seconds'))
      ```
 
-     0 rows means another request holds the row, or it is no longer eligible: skip it. `meterTimestamp` and `firstAttemptAt` are
+     `$claimToken` is a fresh random UUID per claim. 0 rows means another request holds the row, or it is no longer eligible: skip
+     it. `meterTimestamp` and `firstAttemptAt` are
      only ever filled from null and never reset. The 90-second claim outlasts one adapter call (20 s timeout, at most 2 SDK
      retries). If a claim does expire while its request is still sending, Stripe's identifier de-duplication still holds.
    - Send with `identifier = RatedLine.id`, `timestamp = meterTimestamp`, value 1. The first attempt uses key
      `aw-me-<ratedLineId>`; a re-attempt uses `aw-me-<ratedLineId>-r<claim time>` so a cached 5xx is not replayed. Every attempt
      carries the same identifier and timestamp, which Stripe de-duplicates for at least 24 hours. **[Verified]** the same
      identifier with a new key returned 400 and the totals did not change.
-   - Record (only `where sentAt is null`): 2xx with the same identifier → `sentAt = now`, `error = null`; `UNCERTAIN` →
-     `error = "UNCERTAIN: …"`; any 4xx → `error = "REJECTED_OR_DUPLICATE: <code>"`.
+   - Record, **only `where id = $id AND sentAt IS NULL AND error = 'SENDING: ' || $claimToken`** (the exact claim, not merely an
+     unsent row): 2xx with the same identifier → `sentAt = now`, `error = null`; `UNCERTAIN` → `error = "UNCERTAIN: …"`; any 4xx →
+     `error = "REJECTED_OR_DUPLICATE: <code>"`. If 0 rows match, the claim was taken over: nothing is written, and the new owner's
+     send (same identifier) or reconciliation resolves the row.
 5. If every billable row is SENT or ADOPTED, move the shipment `RATED → METERED` (`updateMany where status = RATED`).
 6. Return 200 `{ status, counts: { total, sent, pending, unresolved, stale }, done, retryAfterSeconds? }`. `done` is true only at
    `METERED`.
@@ -353,6 +372,11 @@ meter. Otherwise each meter's rows may be adopted independently, and the respons
 (manual review > `PENDING` > `SEND_AVAILABLE` > `RESOLVED` > `MATCH`). Because adoption is checked before the manual-review
 rows, a stale row that Stripe's totals later prove landed is adopted on the next call.
 
+**Submission snapshot (R6 requirement).** Reconciliation reads the shipment's Outbox rows (id, `sentAt`, `error`, `updatedAt`)
+**before** it asks Stripe for `T`, and reads them again after. If any row changed in between, or any claim is unexpired, the call
+returns `PENDING` and writes nothing. Adoption then updates only rows from that snapshot, each conditional on its snapshot state
+(`where id = … AND sentAt IS NULL AND error = <snapshot error>`). A row attempted after the snapshot is never adopted by it.
+
 Missing totals alone never trigger a resend and never reset `firstAttemptAt`. A stale row can only become ADOPTED (when totals
 prove it landed) or stay under manual review. **[Verified]** aggregation took about 71 s and 68 s; there is no documented bound.
 This relies on one customer per shipment and on nobody else sending events for our synthetic customer.
@@ -372,14 +396,14 @@ every row is reconciled from the moment it exists.
    `billingPeriodEnd + 60` (section 12) → 202 `ADVANCING`. `advancing` → 202 `ADVANCING`. `internal_failure` → `CLOCK_FAILED`.
 5. At or past the target: list the customer's invoices. Expect exactly one non-void `subscription_cycle` invoice for our
    subscription. None → 202 `WAITING_FOR_INVOICE`. More than one, or any other collectible invoice → `UNEXPECTED_INVOICE`.
-6. **Identity and content checks** (`invoice-checks.ts`), all on the retrieved invoice:
-   - `customer` = `Customer.stripeCustomerId`; subscription = `Shipment.stripeSubscriptionId`
-   - every metered line's period = `[billingPeriodStart, billingPeriodEnd)`
-   - currency `usd`
-   - `reconcileInvoiceLines`: FULL and REDUCED quantities = SENT + ADOPTED rows per meter, at 400 and 250 cents, no other
-     non-zero line
-   - subtotal = total = expected cents; status `draft`; `automatically_finalizes_at ≤ collect target − 60`
-   Any failure → `INVOICE_MISMATCH`. The clock is never advanced further.
+6. Run both groups of checks (`invoice-checks.ts`) on the retrieved invoice. Any failure → `INVOICE_MISMATCH`, and the clock is
+   never advanced further.
+   - **Invoice content checks** (immutable; valid at any status, reused by collect and the payment webhooks):
+     `customer` = `Customer.stripeCustomerId`; subscription = `Shipment.stripeSubscriptionId`; every metered line's period =
+     `[billingPeriodStart, billingPeriodEnd)`; currency `usd`; `reconcileInvoiceLines` (FULL and REDUCED quantities = SENT +
+     ADOPTED rows per meter, at 400 and 250 cents, no other non-zero line); subtotal = total = expected cents.
+   - **Pre-collection checks** (draft-only, used before the invoice row is created and before collect advances): status `draft`
+     (or, in collect only, `open` with `attempt_count` 0); `automatically_finalizes_at ≤ collect target − 60`.
 7. One transaction: insert the Invoice row (`shipmentId`, `stripeInvoiceId`, `status`, `totalCents`, `currency: "USD"`,
    `amountPaidCents: 0`, `amountRemainingCents`, `hostedUrl`, `reconciledAt: now`) with
    `createMany({ skipDuplicates: true })`, then `METERED → INVOICED` (`where status = METERED`). If the insert was skipped,
@@ -395,8 +419,9 @@ $25.00, `automatically_finalizes_at` = period end + 1 hour, and nothing was char
 
 1. Preconditions: an Invoice row exists (so it was reconciled). Shipment `INVOICED` (`PAID` or `FAILED` return the local status
    and do nothing).
-2. Retrieve the invoice and repeat the identity checks of section 10 step 6 (amounts may now include finalization). If
-   `attempt_count ≥ 1`, never advance: return 200 `AWAITING_PAYMENT_WEBHOOK` (or the local status).
+2. Retrieve the invoice and run the **invoice content checks** of section 10 step 6. If `attempt_count ≥ 1`, or the invoice is no
+   longer `draft` or unattempted `open`, **never advance**: return 200 `AWAITING_PAYMENT_WEBHOOK` (or the local status). This holds
+   for every repeated collect call after a payment attempt. Otherwise run the pre-collection checks.
 3. Advance the clock with `aw-adv-collect-<shipmentId>` to `billingPeriodEnd + 3600 + 300` if it is below that and `ready`
    → 202 `ADVANCING`.
 4. Once the clock is at the target: update the Invoice row's `status` forward only (`draft → open`) and `hostedUrl` from the
@@ -444,13 +469,14 @@ and Stripe delivers it again.
 | Event | Situation | Outcome | Response |
 |---|---|---|---|
 | any | Event id already in `ProcessedEvent` | Duplicate: nothing changes | 200 |
-| `checkout.session.completed` | Ours; SetupIntent `succeeded` | Set the default payment method and read it back (before the transaction, idempotent), then in the transaction record the event and set `paymentMethodSavedAt` (`where null`) | 200 |
+| `checkout.session.completed` | Ours; SetupIntent `succeeded`; `paymentMethodSavedAt` is null | Set the default payment method and read it back (before the transaction, idempotent), then in the transaction record the event and set `paymentMethodSavedAt` (`where null`) | 200 |
+| `checkout.session.completed` | Ours; `paymentMethodSavedAt` already set (a delayed or duplicate completion) | Record; change nothing. The canonical saved payment method is never replaced. | 200 |
 | `invoice.created`, `invoice.finalized` | Ours; no Invoice row yet (early) | Record as processed, change nothing. close-period reads the invoice itself. | 200 |
 | `invoice.created`, `invoice.finalized` | Ours; Invoice row with the same `stripeInvoiceId` | Record; update `status` forward only (`draft < open`) and `hostedUrl` | 200 |
 | `invoice.paid` | Ours; Invoice row with the same id; every check passes | Record; Invoice `status = paid`, `amountPaidCents`, `amountRemainingCents = 0`; Shipment `INVOICED or FAILED → PAID` | 200 |
 | `invoice.payment_failed` | Ours; same invoice; checks pass; retrieved invoice `open`, `amount_paid` 0, `attempt_count ≥ 1` | Record; amounts; Shipment `INVOICED → FAILED` | 200 |
 | `invoice.payment_failed` | Ours; same invoice; already PAID, or the retrieved invoice is now `paid` | Record; no change (stale state). **PAID never regresses.** | 200 |
-| `invoice.paid`, `invoice.payment_failed` | Ours, but no reconciled Invoice row exists yet | **Not recorded, not applied** | 503 `INVOICE_NOT_RECONCILED` |
+| `invoice.paid`, `invoice.payment_failed` | Ours, but no reconciled Invoice row exists yet (early) | **Not recorded, not applied, not acknowledged**, so it cannot be silently lost | 503 `INVOICE_NOT_RECONCILED` |
 | `invoice.paid`, `invoice.payment_failed` | Ours, but a different invoice id than the row, or any identity, period, currency, line or amount check fails | **Not recorded, not applied**; logged (ids only) | 503 `INVOICE_MISMATCH` |
 
 **Why early payment events should not happen.** Payment needs the clock past `automatically_finalizes_at`. Only collect advances
@@ -500,8 +526,35 @@ webhook. Payment failure is recorded on the Shipment (FAILED) while the invoice 
 
 ## 15. API contracts
 
+### 15.1 The seven billing routes
+
+`docs/ARCHITECTURE.md` already defines three of them: `POST /api/billing/checkout`, `POST /api/shipments/:id/send-usage` and
+`POST /api/webhooks/stripe`. The other four were agreed with Abhijit in the billing design. **All seven are required for the
+agreed MVP; none is optional.**
+
+| Route | Origin | Called by | BillingPanel step |
+|---|---|---|---|
+| `GET /api/shipments/:id/billing` | agreed | BillingPanel, on load and while waiting | Every step: reads state and `nextAction` (database only) |
+| `POST /api/billing/checkout` | ARCHITECTURE.md | BillingPanel | 1. Card: opens hosted Checkout |
+| `POST /api/shipments/:id/send-usage` | ARCHITECTURE.md | BillingPanel | 2. Usage: sends meter events |
+| `POST /api/shipments/:id/reconcile-usage` | agreed | BillingPanel | 2. Usage: confirms Stripe's totals |
+| `POST /api/shipments/:id/close-period` | agreed | BillingPanel | 3. Invoice: closes the period, reconciles the invoice |
+| `POST /api/shipments/:id/collect` | agreed | BillingPanel | 4. Payment: triggers Stripe's automatic collection |
+| `POST /api/webhooks/stripe` | ARCHITECTURE.md | **Stripe**, never BillingPanel | Card saved (step 1) and paid or failed (step 4) arrive here; the panel only sees them through the GET |
+
+### 15.2 Contracts
+
 All billing routes: Node runtime, `force-dynamic`, `Cache-Control: no-store`; ids are UUIDs (otherwise 400); errors are
-`{ "error": string, "code": string, "reason"?: string }`. Abhijit's five routes keep their contracts unchanged.
+`{ "error": string, "code": string, "reason"?: string }`.
+
+**Abhijit's five routes** (`POST /api/contracts`, `GET /api/contracts/:id`, `POST /api/contracts/:id/approve`,
+`POST /api/shipments/:id/evidence`, `GET /api/shipments/:id`): their successful request and response contracts stay unchanged.
+In a deployment, once `proxy.ts` is live and once he integrates the access helper, they may additionally answer:
+- **401** `AUTH_REQUIRED`: credentials missing or invalid;
+- **403** `ORIGIN_REJECTED`: a mutation with an unacceptable `Origin`;
+- **503** `AUTH_NOT_CONFIGURED`: the deployment's access configuration is missing, invalid or incomplete.
+
+Local runs are unaffected (section 16).
 
 | Method, path | Success | Pending / retry | Errors |
 |---|---|---|---|
@@ -539,32 +592,67 @@ show (overcount, invoice mismatch) come back from the POST that finds them.
 
 ## 16. Access control
 
-**[Proposed]**, agreed for the MVP: one shared HTTP Basic credential. No login UI, no viewer or operator roles.
+Agreed for the MVP: one shared HTTP Basic credential. No login UI, no viewer or operator roles. Implemented in step R1
+(`lib/access.ts`, `proxy.ts`); the billing routes that call it come in R5 to R7.
 
 | Item | Rule |
 |---|---|
-| Credential | `APP_BASIC_AUTH_USER` and `APP_BASIC_AUTH_PASSWORD` (at least 20 random characters), server-side environment variables only. |
-| When it is required | Whenever `process.env.VERCEL === "1"` or `NODE_ENV === "production"`. That covers every deployment, and also `next start` on a developer machine (set the variables in `.env` there). Local development (`next dev`) stays open. There is no switch that turns it off. |
-| Fail closed | Required but either credential variable missing or too short, or `APP_BASE_URL` missing on Vercel → every protected page and route answers 503 `AUTH_NOT_CONFIGURED`. It never falls back to open access. |
-| Check | `lib/access.ts` parses `Authorization: Basic`, compares user and password in constant time (SHA-256 digests with `timingSafeEqual`), and answers 401 with `WWW-Authenticate: Basic realm="ArriveWhole", charset="UTF-8"`. |
-| Origin (mutations) | For POST, PUT, PATCH and DELETE: if `Origin` is present it must equal the app's origin (`APP_BASE_URL` in a deployment, the request's own origin locally); a mismatch or the literal `null` → 403 `ORIGIN_REJECTED`. **No `Origin` header is allowed**, so authenticated curl and server clients work. |
-| Where it runs | `proxy.ts` (Next 16's renamed middleware; Node runtime by default) applies it to every page and `/api/*` route. Each sensitive billing route also calls `requireAccess(request)` itself, because a proxy alone is not a sufficient authorization layer. |
-| Exempt | `GET /api/health`; `POST /api/webhooks/stripe` (authenticated by its raw-body Stripe signature, section 13; Stripe sends neither credentials nor `Origin`); static assets (`_next/static`, `_next/image`, `favicon.ico`). |
-| Ownership | Garvit owns `lib/access.ts` and `proxy.ts`. Billing routes call the helper. **Abhijit integrates the helper into his five existing routes separately, after it is on `main`.** This work does not modify his route handlers. Until then `proxy.ts` still protects his routes in a deployment. |
+| When it applies | **Deployed environments only.** Deployed means `VERCEL` is set to a non-empty value (Vercel sets `VERCEL=1` in Preview and Production) **or** the explicit flag `APP_DEPLOYED` is set to a non-empty value (for a deployment outside Vercel). Both flags only turn protection on: no value of any variable turns it off in a deployment. Local `next dev` and local `next start` stay open, because neither sets these. `NODE_ENV` is not used. |
+| Credential | `APP_BASIC_AUTH_USER` (1 to 128 characters, no `:`, no control characters, no surrounding spaces) and `APP_BASIC_AUTH_PASSWORD` (20 to 256 characters, no control characters, no surrounding spaces). Server-side environment variables only. |
+| Trusted origin | `APP_BASE_URL`, required in a deployment: an absolute `https://` URL with no path, query, fragment or credentials. Its origin is trusted, plus the platform-provided `https://$VERCEL_URL`, `https://$VERCEL_BRANCH_URL` and `https://$VERCEL_PROJECT_PRODUCTION_URL` when present and well-formed (so a Preview deployment's own URL works). These come from the deployment's environment, never from the request's `Host` or `X-Forwarded-Host` headers. |
+| Fail closed | Deployed and any of the above missing, invalid or incomplete → every protected page and route answers **503** `AUTH_NOT_CONFIGURED`. It never falls back to open access. The log line names only the variable and the rule broken, never a value. |
+| Authentication | `Authorization: Basic <base64>` (scheme case-insensitive). A missing, oversized, non-Basic, non-base64, non-UTF-8 or colon-less header is treated as missing. User and password are compared in constant time (SHA-256 digests with `crypto.timingSafeEqual`, both always computed). Failure → **401** `AUTH_REQUIRED` with `WWW-Authenticate: Basic realm="ArriveWhole", charset="UTF-8"`. |
+| Origin (mutations) | Only for `POST`, `PUT`, `PATCH` and `DELETE`, only in a deployment, after authentication. If `Origin` is present it must equal a trusted origin; a mismatch, a malformed value or the literal `null` → **403** `ORIGIN_REJECTED`. **No `Origin` header is allowed**, so authenticated curl and server clients work. `GET`, `HEAD` and `OPTIONS` are not origin-checked. |
+| Responses | Denials are JSON `{ "error": string, "code": string }` with `Cache-Control: no-store`. They never echo a header, a credential or decoded authentication data. Nothing about a request's credentials is logged. |
+| Where it runs | `proxy.ts` (Next 16's renamed middleware; Node runtime by default) runs on every path except `/_next/static/…` and protects every page and API route, including ones opened directly. Each sensitive billing route also calls `requireAccess(request)` itself, because a proxy alone is not a sufficient authorization layer. |
+| Exempt (exact method and exact path only) | `GET /api/health`; `POST /api/webhooks/stripe` (authenticated by its raw-body Stripe signature, section 13; Stripe sends neither credentials nor `Origin`); `GET`/`HEAD /favicon.ico`; and the build assets under `/_next/static/` (excluded by the matcher). Any other method on these paths, any other path (`/api/health/x`, `/api/webhooks/stripe-test`, `/api/webhooks`), or a different case is protected. |
+| Ownership | Garvit owns `lib/access.ts` and `proxy.ts`. Billing routes call the helper. **Abhijit integrates the helper into his five existing routes separately, after it is on `main`.** R1 does not modify his route handlers; `proxy.ts` already protects them in a deployment. |
 | Judges | The credential reaches judges privately through the organisers' channel. It is never committed, and never put in the README, PRs, screenshots, logs or public documentation. Rotate it after the event. |
 
-**Limitation.** The origin check is not comprehensive CSRF protection. It relies on browsers sending `Origin` on cross-origin
-POSTs; it has no CSRF tokens, does not cover a hostile page on the same origin, and allows requests with no `Origin` header.
-It is acceptable here because every mutation also needs the shared credential, `GET` routes have no side effects, and the data
-is synthetic.
+**Helper contract** (`lib/access.ts`):
+
+```ts
+export type AccessEnv = Readonly<Record<string, string | undefined>>;
+export type AccessDenialCode = "AUTH_REQUIRED" | "ORIGIN_REJECTED" | "AUTH_NOT_CONFIGURED";
+export type AccessDenied = { allowed: false; status: 401 | 403 | 503; code: AccessDenialCode };
+export type AccessDecision = { allowed: true; deployed: boolean } | AccessDenied;
+
+export function isDeployedEnvironment(env?: AccessEnv): boolean;
+export function checkAccess(request: Request, env?: AccessEnv): AccessDecision;   // pure decision
+export function accessDeniedResponse(denied: AccessDenied): Response;               // 401 / 403 / 503
+export function requireAccess(request: Request, env?: AccessEnv): Response | null;  // null = allowed
+```
+
+`env` defaults to `process.env`; tests pass their own. Integration in a Route Handler (Abhijit's routes, after R1 is on `main`):
+
+```ts
+import { requireAccess } from "@/lib/access";
+
+export async function POST(request: Request, ctx: RouteContext<"/api/contracts/[id]/approve">) {
+  const denied = requireAccess(request);
+  if (denied) return denied;
+  // … existing handler unchanged …
+}
+```
+
+**Limitation.** The origin check is limited origin protection, not comprehensive CSRF protection. It relies on browsers sending
+`Origin` on cross-origin mutations; it has no CSRF tokens, does not cover a hostile page on a trusted origin, and allows requests
+with no `Origin` header. It is acceptable here because every mutation also needs the shared credential, `GET` routes have no
+side effects, and the data is synthetic.
+
+**Local caveat.** `vercel env pull` writes `VERCEL="1"` into the local env file. A local run that loads that file is treated as a
+deployment and needs the credential and `APP_BASE_URL` (or 503). Remove that line locally rather than adding any bypass.
 
 ## 17. UI contract
 
 **[Proposed]**; not implemented in this checkpoint. The original teal direction is superseded by the ledger design on `main`
 (`docs/DESIGN.md`).
 
+- **Mounting.** The shipment page **`/shipments/[id]`** (`app/shipments/[id]/page.tsx`) mounts
+  `<BillingPanel shipmentId={shipmentId} />`. Abhijit owns that page. Garvit owns `BillingPanel`
+  (`components/billing/billing-panel.tsx`) and the billing APIs it calls.
 - `BillingPanel` is a client component with **one prop, `shipmentId`**. It calls `GET /api/shipments/:id/billing` and the billing
-  POSTs itself and manages its own loading, pending, error and review states. The page that hosts it passes nothing else.
+  POSTs itself and manages its own loading, pending, error and review states. The page passes nothing else.
 - It uses only the existing shared components (`Card`, `Table`, `Button`, `Badge`, `Alert`, `Separator`, `Skeleton`,
   `SimulatedBadge`) and the theme's CSS variables. No hard-coded colours, no new UI library, no shadcn initialisation, no UI
   package installation.
@@ -594,11 +682,15 @@ is synthetic.
 | Signing secrets | The CLI secret and the endpoint secret are different values; each lives in exactly one place and is never committed. |
 | Preview deployments | Receive no webhooks and stay behind Vercel's protection. |
 
-**Open discrepancy: is the Stripe account shared?** AGENTS.md says the account is shared with other teams. Abhijit believes each
-participant has an exclusive sandbox. Until the organisers clarify, the restrictive AGENTS.md rules apply in full: the
-`arrivewhole-` prefix, synthetic customers, touching only our own objects, no account settings, no deletion, no key rotation.
-Registering the webhook endpoint creates an account-level object, so **it is not done in this checkpoint** and needs explicit
-team approval and the organisers' clarification first. Until then the CLI fallback is the only webhook path.
+**Sandbox ownership.** Abhijit reports that the organisers' email of 8 December states that each invitation creates an individual
+Stripe account with one sandbox; this is recorded as the organiser allocation described by a teammate (the email itself is not
+in the repository). The organisers' short guide likewise tells each participant to open their "assigned account". AGENTS.md on
+`main` (as of `2382a22`) still says the account is shared with other teams, and Abhijit's correction has not landed yet. Until
+it lands, the restrictive AGENTS.md rules stay in force: the `arrivewhole-` prefix, synthetic customers, touching only our own
+objects, no account settings, no deletion, no key rotation.
+
+**Webhook path.** A registered sandbox HTTPS endpoint is preferred; Stripe CLI forwarding is the fallback. Registering the endpoint
+creates an account-level object, so it is **not done in R1** and needs explicit team approval at R9.
 
 ## 19. Test strategy and acceptance tests
 
@@ -633,15 +725,31 @@ Each step is one small change, reviewed before it starts.
 
 | Step | Change | Done when |
 |---|---|---|
-| R1 | `lib/access.ts` and `proxy.ts` with unit tests; merged to `main` so Abhijit can call the helper from his routes | AT-13, AT-14 (route-level parts once the routes exist); local development still open |
+| R1 | `lib/access.ts` and `proxy.ts` with unit tests; merged to `main` so Abhijit can call the helper from his routes | AT-13, AT-14 at helper and proxy level (route-level parts once the routes exist); local `next dev` and `next start` still open |
 | R2 | Migration with exactly the ten fields (section 4) and `prisma generate` | `migrate status` clean; existing tests pass; FR1 to FR4 unchanged |
 | R3 | Pure helpers (`keys`, `outbox-state`, `usage-resolution`, `clock-targets`, `invoice-checks`, `billing-view`) and their tests | Unit tests for the tables in sections 6, 9 and 13 |
 | R4 | Adapter: `listCheckoutSessionsForCustomer`; create functions accept the stored parameters and keys | Still the only `stripe` import; gate tests still pass |
-| R5 | FR5: checkout service and route; webhook route for `checkout.session.completed` | AT-2 (checkout part), AT-4, AT-5 |
-| R6 | FR6: send-usage and reconcile-usage | AT-1, AT-3, AT-6, AT-7 |
-| R7 | FR7 and FR8: close-period, collect, invoice webhooks | AT-8 to AT-12 |
+| R5 | FR5: checkout service and route; webhook route for `checkout.session.completed` | AT-2 (checkout part), AT-4, AT-5; carried requirements below |
+| R6 | FR6: send-usage and reconcile-usage | AT-1, AT-3, AT-6, AT-7; carried requirements below |
+| R7 | FR7 and FR8: close-period, collect, invoice webhooks | AT-8 to AT-12; carried requirements below |
 | R8 | `BillingPanel` (section 17) | Every state reachable; nothing starts without a click |
 | R9 | Deployment; webhook endpoint only if approved (section 18); sandbox end-to-end runs, each approved | AT-1 (sandbox part), AT-9, AT-10 through the app; report updated with application-level results |
+
+### 20.1 Review findings carried into later steps
+
+These come from earlier reviews and must be met, with tests, in the step named. No schema change is approved for them.
+
+| Step | Requirement | Where specified |
+|---|---|---|
+| R5 | A delayed or duplicate Checkout completion event cannot replace the canonical saved payment method. | Sections 5, 7, 13.1 |
+| R5 | Exactly one canonical customer per shipment; several matches stop for manual review; no automatic adoption of the earliest. | Sections 2, 6.1, 6.3, 6.6 |
+| R6 | Outbox result writes are conditional on the exact claim token, not merely `sentAt IS NULL`. | Section 8 |
+| R6 | Reconciliation adopts only rows from its observed submission snapshot, each conditional on its snapshot state. | Section 9 |
+| R6 | Stale or ambiguous meter events are never resent, and `firstAttemptAt` is never reset. | Sections 8, 9 |
+| R6 | No subscription, usage or clock advance against an ambiguous customer association. | Sections 6.6, 7 |
+| R7 | Immutable invoice-content checks are separate from draft-only pre-collection checks. | Section 10 step 6 |
+| R7 | Repeated collect calls after an existing payment attempt never advance the clock. | Section 11 |
+| R7 | Relevant early payment events are never acknowledged and silently lost. | Section 13.1 |
 
 ## 21. Deferred (not in the MVP design)
 
@@ -670,7 +778,10 @@ Each step is one small change, reviewed before it starts.
   impossible by construction, but if one happens under the CLI it needs manual review.
 - **Origin checks** are not comprehensive CSRF protection (section 16).
 - **Shared credential**: no per-user audit or roles.
-- **Shared-account question** (section 18) is open until the organisers answer.
+- **Sandbox ownership** (section 18): the organiser allocation is reported as individual, but AGENTS.md still says shared until
+  Abhijit's correction lands; the restrictive rules apply meanwhile.
+- **Customer window.** A customer must be created within 23 hours of its test clock; otherwise checkout needs manual review.
+- **`vercel env pull`** makes a local run look deployed (section 16).
 - **Not verified in the gate:** application concurrency, the compare-and-set recovery paths, a past `frozen_time`, and redelivery
   to a registered endpoint. They are covered by AT-1 to AT-3 and AT-11 when built.
 
@@ -698,3 +809,18 @@ Each step is one small change, reviewed before it starts.
   null` is rejected.
 - The UI follows the ledger design; `BillingPanel` takes only `shipmentId`.
 - The roadmap is R1 to R9; acceptance tests are AT-1 to AT-14.
+
+## Appendix B: changes from revision 3
+
+- Section 15.1: table of the seven billing routes and their BillingPanel steps; the webhook is called by Stripe; all seven are
+  required.
+- One canonical Stripe customer per shipment (sections 2, 5, 6.1, 6.3, 6.5, 6.6, 7): no automatic adoption of the earliest of
+  several matches; a customer create is retried only inside a window anchored on the test clock's creation time; no
+  money-bearing step runs against an ambiguous customer; orphan handling is an exceptional operator procedure.
+- Access control applies to deployments only (`VERCEL` or `APP_DEPLOYED`); `NODE_ENV` is no longer used, so local `next start`
+  stays open. Trusted origins come from configuration, never from request headers. The helper contract is in section 16.
+- Sandbox ownership recorded as the organiser allocation reported by Abhijit; restrictive rules kept until AGENTS.md changes.
+- Abhijit's five routes keep their successful contracts but may answer 401, 403 or 503 in a deployment.
+- `/shipments/[id]` mounts `<BillingPanel shipmentId={shipmentId} />`.
+- Review findings carried into R5 to R7 (section 20.1): exact-claim Outbox writes, snapshot-bound adoption, split invoice checks,
+  no clock advance after a payment attempt, no lost early payment events, no replacement of the saved payment method.
