@@ -149,7 +149,12 @@ describe("createCardSetupCheckoutSession", () => {
 
   it("keeps the gate's call shape: no expiresAt, no expires_at", async () => {
     const stripe = await adapter();
-    const { expiresAt: _omit, ...gateParams } = built.params;
+    const gateParams = {
+      customerId: built.params.customerId,
+      successUrl: built.params.successUrl,
+      cancelUrl: built.params.cancelUrl,
+      metadata: built.params.metadata,
+    };
     await stripe.createCardSetupCheckoutSession(gateParams, { idempotencyKey: "gate-key" });
     expect(fake.state.calls[0].args[0]).not.toHaveProperty("expires_at");
   });
