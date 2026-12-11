@@ -44,6 +44,10 @@ type World = {
   totalsFailure?: unknown;
   onSum?: () => void;
   onSend?: (identifier: string) => void;
+  /** Simulates a slow claim: the clock moves this far after the claim's UPDATE ran. */
+  claimDelayMs?: number;
+  /** Overrides the identifier Stripe echoes back (finding A). */
+  echoIdentifier?: (sent: string) => string | undefined;
   tokens: number;
 };
 
@@ -118,7 +122,9 @@ const store: BillingStore = {
     r.updatedAt = now;
     r.meterTimestamp = r.meterTimestamp ?? meterTimestamp;
     r.firstAttemptAt = r.firstAttemptAt ?? now;
-    return { claimedAt: now, firstAttempt: r.firstAttemptAt.getTime() === now.getTime(), meterTimestamp: r.meterTimestamp };
+    const claim = { claimedAt: now, firstAttempt: r.firstAttemptAt.getTime() === now.getTime(), firstAttemptAt: r.firstAttemptAt, meterTimestamp: r.meterTimestamp };
+    if (w.claimDelayMs) w.now = new Date(w.now.getTime() + w.claimDelayMs);
+    return claim;
   },
   recordSendResult: async (id, token, result) => {
     const r = w.rows.find((x) => x.id === id);
@@ -173,7 +179,8 @@ const stripe = {
     const index = sendIndex++;
     w.onSend?.((args[0] as { identifier: string }).identifier);
     if (w.meterFailures[index]) throw w.meterFailures[index];
-    return { identifier: (args[0] as { identifier: string }).identifier };
+    const sent = (args[0] as { identifier: string }).identifier;
+    return { identifier: w.echoIdentifier ? w.echoIdentifier(sent) : sent };
   },
   sumMeterUsage: async (params: { meterId: string }) => {
     calls.push({ method: "sumMeterUsage", args: [params] });
@@ -339,6 +346,53 @@ describe("sendUsage meter events", () => {
     };
     await sendUsage(SHIPMENT, deps());
     expect(w.rows[0]).toMatchObject({ sentAt: null, error: "SENDING: aaaaaaaa-bbbb-4ccc-8ddd-777777777777" });
+  });
+
+  it("finding A: a 2xx with an unexpected identifier is not SENT; the call stops with 503", async () => {
+    w.echoIdentifier = (sent) => (sent === lineId(1) ? lineId(99) : sent);
+    expect(await sendUsage(SHIPMENT, deps())).toMatchObject({ status: 503, code: "STRIPE_UNCERTAIN" });
+    expect(w.rows[0].sentAt).not.toBeNull();
+    expect(w.rows[1]).toMatchObject({ sentAt: null, error: expect.stringMatching(/^UNCERTAIN: 2xx with an unexpected meter event identifier/) });
+    expect(meterCalls()).toHaveLength(2);
+    expect(w.status).toBe("RATED");
+  });
+
+  it("finding A: a 2xx without an identifier is not SENT either", async () => {
+    w.echoIdentifier = () => undefined;
+    await sendUsage(SHIPMENT, deps());
+    expect(w.rows.every((r) => r.sentAt === null)).toBe(true);
+    expect(w.rows[0].error).toMatch(/^UNCERTAIN: /);
+  });
+
+  it("finding B: a claim that returns after the 23-hour window closed does not send", async () => {
+    const firstAttemptAt = ago(23 * 3600 - 5);
+    w.rows = [{ ...w.rows[0], firstAttemptAt, meterTimestamp: stamp, error: "UNCERTAIN: lost", updatedAt: ago(600) }];
+    w.claimDelayMs = 10_000;
+    await sendUsage(SHIPMENT, deps());
+    expect(meterCalls()).toHaveLength(0);
+    expect(w.rows[0]).toMatchObject({ sentAt: null, error: expect.stringMatching(/^UNCERTAIN: submission window closed/) });
+    expect(w.rows[0].firstAttemptAt).toBe(firstAttemptAt);
+    expect(w.rows[0].meterTimestamp).toBe(stamp);
+    calls.length = 0;
+    w.claimDelayMs = 0;
+    await sendUsage(SHIPMENT, deps());
+    expect(meterCalls()).toHaveLength(0); // now stale: never resent
+  });
+
+  it("finding B: the boundary is exact (23 h - 1 ms sends; 23 h does not)", async () => {
+    const base = { ...w.rows[0], meterTimestamp: stamp, error: "UNCERTAIN: lost", updatedAt: ago(600) };
+    w.rows = [{ ...base, firstAttemptAt: ago(23 * 3600 - 1) }];
+    w.claimDelayMs = 999;
+    await sendUsage(SHIPMENT, deps());
+    expect(meterCalls()).toHaveLength(1);
+
+    calls.length = 0;
+    w.status = "RATED"; // the first half sent the only row and moved the shipment to METERED
+    w.now = new Date("2026-12-12T10:00:00Z");
+    w.rows = [{ ...base, sentAt: null, firstAttemptAt: ago(23 * 3600 - 1) }];
+    w.claimDelayMs = 1000;
+    await sendUsage(SHIPMENT, deps());
+    expect(meterCalls()).toHaveLength(0);
   });
 
   it("sends at most 25 events per call", async () => {
