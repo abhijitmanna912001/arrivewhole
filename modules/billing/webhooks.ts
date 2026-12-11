@@ -88,13 +88,31 @@ export async function handleStripeWebhook(
     }
 
     const invoice = await deps.retrieveInvoice(objectId);
+    const retrieved = toRetrievedInvoice(invoice);
+    // Finding C. A relevant payment event that cannot be applied yet must never be
+    // acknowledged (sections 13.1, 20.1): 503, not recorded, so Stripe delivers it again.
+    // Informational events never move money, so they are acknowledged and not stored;
+    // close-period and collect read the invoice themselves.
+    const isPayment = event.type === "invoice.paid" || event.type === "invoice.payment_failed";
+    const notYet = (code: "INVOICE_NOT_RECONCILED" | "INVOICE_MISMATCH"): WebhookOutcome => {
+      if (!isPayment) return RECEIVED;
+      console.error(`Invoice event ${event.id} (${event.type}) for one of our customers is not applicable yet: ${code}.`);
+      return { status: 503, body: { error: "The event cannot be applied yet.", code } };
+    };
     const subscriptionId = subscriptionIdOf(invoice);
     const shipmentId = subscriptionId ? await deps.store.findShipmentIdBySubscription(subscriptionId) : null;
-    if (!shipmentId) return RECEIVED; // not ours: nothing stored
+    if (!shipmentId) {
+      // Unrelated, unless the invoice's customer is ours: the customer id is stored before any
+      // subscription exists, so this also covers a subscription that Stripe created but whose
+      // id is not stored yet (the mapping race).
+      const ours = retrieved.customer ? await deps.store.findCustomerByStripeId(retrieved.customer) : null;
+      return ours ? notYet("INVOICE_NOT_RECONCILED") : RECEIVED;
+    }
     const context = await deps.loadInvoiceEventContext(shipmentId);
-    if (!context) return RECEIVED; // the shipment has no Stripe billing yet: not ours to apply
-    const retrieved = toRetrievedInvoice(invoice);
-    if (retrieved.customer !== context.stripeCustomerId) return RECEIVED; // subscription and customer must both match
+    // Our subscription, but the period (or customer) is not stored yet, or is invalid.
+    if (!context) return notYet("INVOICE_NOT_RECONCILED");
+    // Our subscription with another customer contradicts our records: an identity failure.
+    if (retrieved.customer !== context.stripeCustomerId) return notYet("INVOICE_MISMATCH");
     const lines = (await deps.listInvoiceLines(objectId)).map(toRetrievedLine);
     return await deps.applyInvoiceEvent({
       event: { id: event.id, type: event.type as InvoiceEventType },

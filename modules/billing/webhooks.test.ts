@@ -15,14 +15,15 @@ const SHIPMENT = "22222222-2222-4222-8222-222222222222";
 
 type Event = { id: string; type: string; livemode: boolean; data: { object: { id?: unknown } } };
 
-function setup(opts: { event?: Partial<Event>; processed?: boolean; subscriptionShipment?: string | null; env?: Record<string, string | undefined>; failRetrieve?: boolean; invoiceCustomer?: string } = {}) {
+function setup(opts: { event?: Partial<Event>; processed?: boolean; subscriptionShipment?: string | null; env?: Record<string, string | undefined>; failRetrieve?: boolean; invoiceCustomer?: string; contextNull?: boolean } = {}) {
   const event: Event = { id: "evt_synthetic", type: "checkout.session.completed", livemode: false, data: { object: { id: "cs_synthetic" } }, ...opts.event };
   const recorded: string[] = [];
   const applied: InvoiceEventInput[] = [];
   const sessionRetrieved: string[] = [];
   const store = {
     isEventProcessed: async () => opts.processed ?? false,
-    findCustomerByStripeId: async () => ({ id: "c", paymentMethodSavedAt: new Date(), shipmentIds: [SHIPMENT] }),
+    // Only cus_ours is a local customer.
+    findCustomerByStripeId: async (cus: string) => (cus === "cus_ours" ? { id: "c", paymentMethodSavedAt: new Date(), shipmentIds: [SHIPMENT] } : null),
     recordEventOnly: async (id: string) => {
       recorded.push(id);
       return true;
@@ -51,7 +52,7 @@ function setup(opts: { event?: Partial<Event>; processed?: boolean; subscription
       amount_paid: 2500, amount_remaining: 0, attempt_count: 1, automatically_finalizes_at: null, hosted_invoice_url: null,
     })) as unknown as WebhookDeps["retrieveInvoice"],
     listInvoiceLines: async () => [],
-    loadInvoiceEventContext: async (shipmentId) => ({
+    loadInvoiceEventContext: async (shipmentId) => opts.contextNull ? null : ({
       shipmentId, shipmentStatus: "INVOICED", stripeCustomerId: "cus_ours",
       localInvoice: { stripeInvoiceId: "in_synthetic", status: "open", totalCents: 2500 },
       expected: { stripeCustomerId: "cus_ours", stripeSubscriptionId: "sub_synthetic", period: { start: 1, end: 2 }, counts: { full: 5, reduced: 2 }, priceIds: { full: "price_f", reduced: "price_r" } },
@@ -99,10 +100,36 @@ describe("handleStripeWebhook", () => {
     expect(recorded).toEqual(["evt_synthetic"]); // card already saved in this fake: record only
   });
 
-  it("an invoice event for no shipment of ours is acknowledged and not stored", async () => {
-    const { deps, recorded } = setup({ event: { type: "invoice.paid", data: { object: { id: "in_synthetic" } } }, subscriptionShipment: null });
+  it("an invoice for another customer and no subscription of ours is unrelated: acknowledged, not stored", async () => {
+    const { deps, recorded, applied } = setup({ event: { type: "invoice.paid", data: { object: { id: "in_synthetic" } } }, subscriptionShipment: null, invoiceCustomer: "cus_unrelated" });
     expect(await handleStripeWebhook("{}", "valid", deps)).toEqual({ status: 200, body: { received: true } });
-    expect(recorded).toHaveLength(0);
+    expect([...recorded, ...applied]).toHaveLength(0);
+  });
+
+  it("finding C, mapping race: our customer but a subscription not stored yet; payment events are not acknowledged", async () => {
+    for (const type of ["invoice.paid", "invoice.payment_failed"]) {
+      const { deps, recorded, applied } = setup({ event: { type, data: { object: { id: "in_synthetic" } } }, subscriptionShipment: null });
+      expect(await handleStripeWebhook("{}", "valid", deps)).toMatchObject({ status: 503, body: { code: "INVOICE_NOT_RECONCILED" } });
+      expect([...recorded, ...applied]).toHaveLength(0);
+    }
+  });
+
+  it("finding C, mapping race: informational events for our customer are acknowledged and not stored", async () => {
+    for (const type of ["invoice.created", "invoice.finalized"]) {
+      const { deps, recorded, applied } = setup({ event: { type, data: { object: { id: "in_synthetic" } } }, subscriptionShipment: null });
+      expect(await handleStripeWebhook("{}", "valid", deps)).toEqual({ status: 200, body: { received: true } });
+      expect([...recorded, ...applied]).toHaveLength(0);
+    }
+  });
+
+  it("finding C: our subscription but the period is not stored or invalid; payment events are not acknowledged", async () => {
+    for (const type of ["invoice.paid", "invoice.payment_failed"]) {
+      const { deps, recorded, applied } = setup({ event: { type, data: { object: { id: "in_synthetic" } } }, subscriptionShipment: SHIPMENT, contextNull: true });
+      expect(await handleStripeWebhook("{}", "valid", deps)).toMatchObject({ status: 503, body: { code: "INVOICE_NOT_RECONCILED" } });
+      expect([...recorded, ...applied]).toHaveLength(0);
+    }
+    const informational = setup({ event: { type: "invoice.finalized", data: { object: { id: "in_synthetic" } } }, subscriptionShipment: SHIPMENT, contextNull: true });
+    expect((await handleStripeWebhook("{}", "valid", informational.deps)).status).toBe(200);
   });
 
   it("an invoice event for our shipment and customer goes to the invoices service with the retrieved invoice", async () => {
@@ -116,10 +143,13 @@ describe("handleStripeWebhook", () => {
     });
   });
 
-  it("our subscription but another customer is not ours: acknowledged, not applied", async () => {
-    const { deps, applied } = setup({ event: { type: "invoice.paid", data: { object: { id: "in_synthetic" } } }, subscriptionShipment: SHIPMENT, invoiceCustomer: "cus_other" });
-    expect(await handleStripeWebhook("{}", "valid", deps)).toEqual({ status: 200, body: { received: true } });
-    expect(applied).toHaveLength(0);
+  it("finding C: our subscription with another customer is an identity failure; a payment event is not acknowledged", async () => {
+    const { deps, applied, recorded } = setup({ event: { type: "invoice.paid", data: { object: { id: "in_synthetic" } } }, subscriptionShipment: SHIPMENT, invoiceCustomer: "cus_other" });
+    expect(await handleStripeWebhook("{}", "valid", deps)).toMatchObject({ status: 503, body: { code: "INVOICE_MISMATCH" } });
+    expect([...applied, ...recorded]).toHaveLength(0);
+    const informational = setup({ event: { type: "invoice.created", data: { object: { id: "in_synthetic" } } }, subscriptionShipment: SHIPMENT, invoiceCustomer: "cus_other" });
+    expect(await handleStripeWebhook("{}", "valid", informational.deps)).toEqual({ status: 200, body: { received: true } });
+    expect(informational.applied).toHaveLength(0);
   });
 
   it("a Stripe failure while processing answers 500 so Stripe retries", async () => {
