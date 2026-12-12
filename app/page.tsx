@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { BillingExample } from "@/components/landing/billing-example";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -168,6 +169,15 @@ export default function Home() {
             </li>
           ))}
         </ol>
+      </section>
+
+      <section aria-labelledby="try-heading" className="mt-12">
+        <h2 id="try-heading" className="rule-double text-xl">
+          See what evidence changes
+        </h2>
+        <div className="mt-6">
+          <BillingExample />
+        </div>
       </section>
 
       <section aria-labelledby="checked-heading" className="mt-12">
