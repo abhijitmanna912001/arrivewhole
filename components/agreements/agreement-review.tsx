@@ -385,11 +385,6 @@ type ApproveAlert =
   | { kind: "failure"; failure: FetchApiFailure }
   | { kind: "problems"; problems: string[] }
 
-// The starting customer name for a draft: a synthetic example the person can
-// change. Only the initial value of the field, so a typed name is never
-// replaced. An approved agreement never shows this form.
-const DEFAULT_SYNTHETIC_CUSTOMER = "Larkspur Table & Home LLC"
-
 function initialDrafts(terms: TermsView): Record<TermKey, TermDraft> {
   return {
     currency: initialDraft("currency", terms.currency),
@@ -399,6 +394,11 @@ function initialDrafts(terms: TermsView): Record<TermKey, TermDraft> {
     tiltCounts: initialDraft("tiltCounts", terms.tiltCounts),
   }
 }
+
+// The starting customer name for a draft: a synthetic example the person can
+// change. Only the initial value of the field, so a typed name is never
+// replaced. An approved agreement never shows this form.
+const DEFAULT_SYNTHETIC_CUSTOMER = "Larkspur Table & Home LLC"
 
 function DraftReview({
   view,
