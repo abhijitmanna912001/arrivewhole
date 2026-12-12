@@ -21,12 +21,14 @@ const passesThrough = (response: Response) => response.headers.get("x-middleware
 function local(nodeEnv: "development" | "production") {
   vi.stubEnv("VERCEL", "");
   vi.stubEnv("APP_DEPLOYED", "");
+  vi.stubEnv("APP_PUBLIC", "");
   vi.stubEnv("NODE_ENV", nodeEnv);
 }
 
 function deployed(vercelEnv: "preview" | "production" = "production") {
   vi.stubEnv("VERCEL", "1");
   vi.stubEnv("VERCEL_ENV", vercelEnv);
+  vi.stubEnv("APP_PUBLIC", "");
   vi.stubEnv("APP_BASIC_AUTH_USER", USER);
   vi.stubEnv("APP_BASIC_AUTH_PASSWORD", PASSWORD);
   vi.stubEnv("APP_BASE_URL", APP);
@@ -109,6 +111,36 @@ describe("proxy in local runs", () => {
     local(nodeEnv);
     expect(passesThrough(call("GET", "/"))).toBe(true);
     expect(passesThrough(call("POST", "/api/contracts", { origin: "https://evil.example" }))).toBe(true);
+  });
+});
+
+describe("APP_PUBLIC opt-out", () => {
+  it("allows every request when APP_PUBLIC is exactly 1", () => {
+    deployed();
+    vi.stubEnv("APP_PUBLIC", "1");
+    vi.stubEnv("APP_BASIC_AUTH_USER", "");
+    vi.stubEnv("APP_BASIC_AUTH_PASSWORD", "");
+    vi.stubEnv("APP_BASE_URL", "");
+
+    for (const [method, path, headers] of [
+      ["GET", "/upload", {}],
+      ["GET", "/api/contracts/123", {}],
+      ["POST", "/api/contracts", { origin: "https://evil.example" }],
+      ["DELETE", "/api/contracts/123", { origin: "null" }],
+    ] as const) {
+      expect(passesThrough(call(method, path, headers)), `${method} ${path}`).toBe(true);
+    }
+  });
+
+  it.each([
+    ["unset", undefined],
+    ["off", ""],
+    ["true", "true"],
+    ["zero", "0"],
+  ])("keeps protection enabled when APP_PUBLIC is %s", (_name, APP_PUBLIC) => {
+    deployed();
+    vi.stubEnv("APP_PUBLIC", APP_PUBLIC);
+    expect(call("GET", "/upload").status).toBe(401);
   });
 });
 

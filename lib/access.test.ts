@@ -5,6 +5,7 @@ import {
   accessDeniedResponse,
   checkAccess,
   isDeployedEnvironment,
+  isPublicAccessEnabled,
   parseBasicAuthorization,
   readAccessConfig,
   requireAccess,
@@ -68,6 +69,35 @@ describe("local runs stay open", () => {
     const req = request("POST", "/api/contracts", { origin: "https://evil.example" });
     expect(checkAccess(req, env)).toEqual({ allowed: true, deployed: false });
     expect(requireAccess(req, env)).toBeNull();
+  });
+});
+
+describe("APP_PUBLIC opt-out", () => {
+  it("allows every deployed request only when APP_PUBLIC is exactly 1", () => {
+    const env = { VERCEL: "1", APP_PUBLIC: "1" };
+    const req = request("POST", "/api/contracts", { origin: "https://evil.example" });
+
+    expect(isPublicAccessEnabled(env)).toBe(true);
+    expect(checkAccess(req, env)).toEqual({ allowed: true, deployed: true });
+    expect(requireAccess(req, env)).toBeNull();
+  });
+
+  it.each([
+    ["unset", undefined],
+    ["off", ""],
+    ["true", "true"],
+    ["zero", "0"],
+  ])("does not opt out when APP_PUBLIC is %s", (_name, APP_PUBLIC) => {
+    const env = { VERCEL: "1", APP_PUBLIC };
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(isPublicAccessEnabled(env)).toBe(false);
+    expect(checkAccess(request("GET", "/upload"), env)).toEqual({
+      allowed: false,
+      status: 503,
+      code: "AUTH_NOT_CONFIGURED",
+    });
+    expect(log).toHaveBeenCalledTimes(1);
   });
 });
 

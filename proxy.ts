@@ -1,6 +1,7 @@
 // Next.js 16 Proxy (the renamed middleware; Node.js runtime by default).
 // Applies the shared access control in lib/access.ts to every page and API
 // route in a deployment. Local `next dev` and `next start` stay open.
+// APP_PUBLIC="1" explicitly makes every request public.
 //
 // Exempt, by exact method, path and query combination only:
 // - GET or HEAD /                   (landing page; no query string)
@@ -13,7 +14,7 @@
 // paths, goes through checkAccess. Sensitive Route Handlers also call
 // requireAccess themselves: the proxy is not the only check.
 import { NextResponse, type NextRequest } from "next/server";
-import { accessDeniedResponse, checkAccess } from "./lib/access";
+import { accessDeniedResponse, checkAccess, isPublicAccessEnabled } from "./lib/access";
 
 /** True only for the exact public method, path and query combinations listed above. */
 export function isExemptRequest(method: string, pathname: string, search = ""): boolean {
@@ -25,6 +26,7 @@ export function isExemptRequest(method: string, pathname: string, search = ""): 
 }
 
 export function proxy(request: NextRequest) {
+  if (isPublicAccessEnabled()) return NextResponse.next();
   if (isExemptRequest(request.method, request.nextUrl.pathname, request.nextUrl.search)) return NextResponse.next();
   const decision = checkAccess(request);
   if (!decision.allowed) return accessDeniedResponse(decision);

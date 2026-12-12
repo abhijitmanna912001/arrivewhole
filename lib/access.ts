@@ -3,7 +3,8 @@
 // sensitive Route Handlers as a second, independent check.
 //
 // - Deployed only: VERCEL or APP_DEPLOYED set to any non-empty value. Local
-//   `next dev` and `next start` stay open. No variable turns protection off.
+//   `next dev` and `next start` stay open. APP_PUBLIC="1" explicitly turns
+//   Basic Auth and origin protection off; no other value does.
 // - One shared HTTP Basic credential (APP_BASIC_AUTH_USER/PASSWORD), compared
 //   in constant time.
 // - Mutations (POST, PUT, PATCH, DELETE) with an Origin header must come from
@@ -33,6 +34,11 @@ const HOST_PATTERN = /^[A-Za-z0-9.-]+(?::\d{1,5})?$/;
 
 function isSet(value: string | undefined): boolean {
   return typeof value === "string" && value.length > 0;
+}
+
+/** True only for the explicit Basic Auth opt-out value. */
+export function isPublicAccessEnabled(env: AccessEnv = process.env): boolean {
+  return env.APP_PUBLIC === "1";
 }
 
 /** True when running as a deployment (Vercel Preview or Production, or APP_DEPLOYED). */
@@ -160,6 +166,7 @@ const denied = (status: AccessDenied["status"], code: AccessDenialCode): AccessD
  */
 export function checkAccess(request: Request, env: AccessEnv = process.env): AccessDecision {
   if (!isDeployedEnvironment(env)) return { allowed: true, deployed: false };
+  if (isPublicAccessEnabled(env)) return { allowed: true, deployed: true };
 
   const configResult = readAccessConfig(env);
   if (!configResult.ok) {
