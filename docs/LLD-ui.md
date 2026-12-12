@@ -1,6 +1,6 @@
 # LLD: UI (screens for FR1 to FR4, and the Billing slot), proposed
 
-Status: proposed for task U2. U3 (shell, step indicator, unclear badge), U4 (upload screen, `lib/fetch-api.ts`, `ApiErrorAlert`) and U5 (review and approve screen, `lib/usd-input.ts`, `formatAmount` in `lib/display-amounts.ts`, sticky top bar, `app/not-found.tsx`) and U4b (landing page at `/`, upload moved to `/upload`, pointer cursors) are built; U6 is not. Where this file and the code differ, the code wins.
+Status: proposed for task U2. U3 (shell, step indicator, unclear badge), U4 (upload screen, `lib/fetch-api.ts`, `ApiErrorAlert`), U5 (review and approve screen, `lib/usd-input.ts`, `formatAmount` in `lib/display-amounts.ts`, sticky top bar, `app/not-found.tsx`), U4b (landing page at `/`, upload moved to `/upload`, pointer cursors) and U6 (shipment evidence, results and Billing slot) are built. Where this file and the code differ, the code wins.
 
 Sources: `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN.md`, `docs/LLD-agreements-evidence.md`,
 `docs/LLD-billing.md` section 17 (BillingPanel boundary only), the five route files under `app/api/contracts` and
@@ -598,7 +598,7 @@ under the table says "Rejected rows are returned only right after upload. They a
   invoice amount.
 - Handover:
   - U6 ships `app/shipments/[id]/page.tsx` with a placeholder as the slot:
-    `billingSlot={<p className="text-ink-muted">Billing panel not connected yet.</p>}`, and no import from
+    `billingSlot={<p className="text-ink-muted">Billing is added in the next step.</p>}`, and no import from
     `components/billing/`.
   - Garvit's PR replaces that placeholder with `<BillingPanel shipmentId={id} />` and adds
     `import { BillingPanel } from "@/components/billing/billing-panel"` in `app/shipments/[id]/page.tsx`. That is the

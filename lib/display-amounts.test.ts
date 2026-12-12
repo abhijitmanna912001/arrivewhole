@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { AMOUNT_UNAVAILABLE, formatAmount } from "@/lib/display-amounts";
+import {
+  AMOUNT_UNAVAILABLE,
+  cartonAmountCents,
+  expectedSubtotalCents,
+  formatAmount,
+} from "@/lib/display-amounts";
 
 describe("formatAmount", () => {
   it.each([
@@ -27,5 +32,59 @@ describe("formatAmount", () => {
   ])("shows %s as unavailable without throwing", (_name, value) => {
     expect(() => formatAmount(value)).not.toThrow();
     expect(formatAmount(value)).toBe(AMOUNT_UNAVAILABLE);
+  });
+});
+
+const rates = { fullRateCents: 2500, reducedRateCents: 1000 };
+
+describe("cartonAmountCents", () => {
+  it("maps billable results to their approved rates", () => {
+    expect(cartonAmountCents("FULL", rates)).toBe(2500);
+    expect(cartonAmountCents("REDUCED", rates)).toBe(1000);
+  });
+
+  it("returns null for REVIEW and unavailable rates", () => {
+    expect(cartonAmountCents("REVIEW", rates)).toBeNull();
+    expect(cartonAmountCents("FULL", { ...rates, fullRateCents: null })).toBeNull();
+    expect(
+      cartonAmountCents("REDUCED", {
+        ...rates,
+        reducedRateCents: Number.MAX_SAFE_INTEGER + 1,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("expectedSubtotalCents", () => {
+  it("adds FULL and REDUCED amounts and excludes REVIEW", () => {
+    expect(expectedSubtotalCents({ full: 3, reduced: 2, review: 9 }, rates)).toBe(9500);
+  });
+
+  it("returns null when a needed rate is unavailable", () => {
+    expect(
+      expectedSubtotalCents(
+        { full: 0, reduced: 1, review: 0 },
+        { fullRateCents: null, reducedRateCents: 1000 },
+      ),
+    ).toBeNull();
+  });
+
+  it("returns null for unsafe counts and arithmetic", () => {
+    expect(expectedSubtotalCents({ full: 1.5, reduced: 0, review: 0 }, rates)).toBeNull();
+    expect(
+      expectedSubtotalCents(
+        { full: Number.MAX_SAFE_INTEGER, reduced: 0, review: 0 },
+        { fullRateCents: 2, reducedRateCents: 1 },
+      ),
+    ).toBeNull();
+    expect(
+      expectedSubtotalCents(
+        { full: 1, reduced: 1, review: 0 },
+        {
+          fullRateCents: Number.MAX_SAFE_INTEGER,
+          reducedRateCents: Number.MAX_SAFE_INTEGER,
+        },
+      ),
+    ).toBeNull();
   });
 });
