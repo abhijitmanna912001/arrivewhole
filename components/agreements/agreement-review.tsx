@@ -385,6 +385,11 @@ type ApproveAlert =
   | { kind: "failure"; failure: FetchApiFailure }
   | { kind: "problems"; problems: string[] }
 
+// The starting customer name for a draft: a synthetic example the person can
+// change. Only the initial value of the field, so a typed name is never
+// replaced. An approved agreement never shows this form.
+const DEFAULT_SYNTHETIC_CUSTOMER = "Larkspur Table & Home LLC"
+
 function initialDrafts(terms: TermsView): Record<TermKey, TermDraft> {
   return {
     currency: initialDraft("currency", terms.currency),
@@ -405,7 +410,7 @@ function DraftReview({
   const router = useRouter()
   const [drafts, setDrafts] = useState(() => initialDrafts(view.terms))
   const [termErrors, setTermErrors] = useState<Partial<Record<TermKey, TermErrors>>>({})
-  const [customerName, setCustomerName] = useState("")
+  const [customerName, setCustomerName] = useState(DEFAULT_SYNTHETIC_CUSTOMER)
   const [customerError, setCustomerError] = useState<string | null>(null)
   const [alert, setAlert] = useState<ApproveAlert | null>(null)
   const [submitting, setSubmitting] = useState(false)
@@ -558,7 +563,7 @@ function DraftReview({
             <SimulatedBadge />
           </div>
           <p id={customerHelpId} className="text-sm text-ink-muted">
-            Use a synthetic customer name.
+            Prefilled with a synthetic example. You can change it; use a synthetic name.
           </p>
           <Input
             id={customerId}
