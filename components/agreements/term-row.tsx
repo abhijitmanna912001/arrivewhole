@@ -112,6 +112,23 @@ export function isPersonEntered(key: TermKey, term: AnyTerm, draft: TermDraft): 
   return draft.editing && enteredValue(key, draft) !== term.value
 }
 
+/**
+ * Where a draft term stands, for its badges only. It never decides approval:
+ * the Approve checks and the API still validate every value and sentence.
+ * - "verified": extracted and verified, unchanged.
+ * - "edited": extracted and verified, but the person changed the value.
+ * - "awaiting": unclear, and the person has not yet supplied both a value and
+ *   a supporting sentence.
+ * - "entered": unclear, and the person has supplied both.
+ */
+export type DraftTermState = "verified" | "edited" | "awaiting" | "entered"
+
+export function draftTermState(key: TermKey, term: AnyTerm, draft: TermDraft): DraftTermState {
+  if (isVerifiedTerm(term)) return isPersonEntered(key, term, draft) ? "edited" : "verified"
+  const supplied = enteredValue(key, draft) !== null && draft.sentence.trim() !== ""
+  return supplied ? "entered" : "awaiting"
+}
+
 /** The id of the control focus moves to for a field error. */
 export function termFocusId(idPrefix: string, key: TermKey, field: "value" | "sentence"): string {
   if (field === "value" && key === "tiltCounts") return `${idPrefix}-${key}-true`
@@ -180,7 +197,11 @@ function TermRow(props: TermRowProps) {
           <p className={termKey === "tiltCounts" ? undefined : "font-mono tabular-nums"}>
             {displayValue(termKey, term.value, currencyCode)}
           </p>
-          <TermBadges mode={props.mode} verified={verified} personEntered={personEntered} />
+          {props.mode === "approved" ? (
+            <ApprovedBadge personEntered={personEntered} />
+          ) : (
+            <DraftBadges state={draftTermState(termKey, term, props.draft)} />
+          )}
         </div>
         {term.problem ? <p className="text-sm text-ink-muted">{term.problem}</p> : null}
         {props.mode === "draft" ? (
@@ -192,35 +213,30 @@ function TermRow(props: TermRowProps) {
   )
 }
 
-function TermBadges({
-  mode,
-  verified,
-  personEntered,
-}: {
-  mode: TermRowProps["mode"]
-  verified: boolean
-  personEntered: boolean
-}) {
-  // Approved terms are always found and verified: the badge says who entered them.
-  if (mode === "approved") {
-    return personEntered ? (
-      <Badge variant="manual">Entered by a person</Badge>
-    ) : (
-      <Badge variant="verified">Verified</Badge>
-    )
-  }
-  if (!verified) {
-    return (
-      <span className="flex flex-wrap gap-2">
-        <Badge variant="unclear">Unclear</Badge>
-        <Badge variant="manual">Entered by a person</Badge>
-      </span>
-    )
-  }
+// Approved terms are always found and verified: the badge says who entered
+// them, from the server's enteredByPerson.
+function ApprovedBadge({ personEntered }: { personEntered: boolean }) {
   return personEntered ? (
     <Badge variant="manual">Entered by a person</Badge>
   ) : (
     <Badge variant="verified">Verified</Badge>
+  )
+}
+
+// Draft terms: "Entered by a person" appears only once the person has supplied
+// a value and a sentence, never for an unclear term that is still empty.
+function DraftBadges({ state }: { state: DraftTermState }) {
+  if (state === "verified") return <Badge variant="verified">Verified</Badge>
+  if (state === "edited") return <Badge variant="manual">Edited by a person</Badge>
+  return (
+    <span className="flex flex-wrap gap-2">
+      <Badge variant="unclear">Unclear</Badge>
+      {state === "entered" ? (
+        <Badge variant="manual">Entered by a person</Badge>
+      ) : (
+        <Badge variant="outline">Human input required</Badge>
+      )}
+    </span>
   )
 }
 
