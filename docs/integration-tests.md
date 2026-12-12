@@ -5,32 +5,101 @@ These tests run the real Prisma stores and the real billing and invoices service
 conditional claims, compare-and-set writes, snapshot-bound adoption, unique indexes, transaction atomicity and
 rollback, duplicate events and concurrent payment events.
 
-They are **not** part of `npm test` and are authorized only against the garvit-dev Neon development branch.
+They are **not** part of `npm test` and are authorized only against the garvit-dev Neon development branch. The guard's
+own rules are unit-tested offline and those tests do run in `npm test`.
 
 ## Safety
 
-`integration/guard.ts` runs before any test module (and so before `lib/db`) is imported, and refuses unless:
+`integration/guard.ts` runs before any test module (and so before `lib/db`) is imported. It gathers the inputs and applies
+the decision made by `integration/guard-rules.ts`, which is pure (no Prisma, no database, no network) and has offline unit
+tests in `integration/guard-rules.unit.test.ts`. Those unit tests run in `npm test`; the PostgreSQL tests never do.
 
-- `ARRIVEWHOLE_INTEGRATION=garvit-dev` is set (explicit opt-in);
-- `VERCEL`, `VERCEL_ENV` and `APP_DEPLOYED` are unset and `NODE_ENV` is not `production`;
-- `DATABASE_URL` and `DATABASE_URL_UNPOOLED` come from `.env` (an inherited value that differs is refused), both use the
-  compute endpoint given in `INTEGRATION_EXPECTED_ENDPOINT` at run time, `DATABASE_URL` through the pooler and
-  `DATABASE_URL_UNPOOLED` direct, on the same database.
+The guard refuses unless all of this holds, checked in this order:
 
-It removes `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and `OPENAI_API_KEY` from the process, loads nothing else from
-`.env`, and makes `fetch` throw for any host other than Neon. The test file replaces `lib/stripe` and `lib/openai` with
-modules that throw on any call and record it; the run asserts that only the deliberate probe reached them.
+1. **Opt-in.** `ARRIVEWHOLE_INTEGRATION=garvit-dev` is set.
+2. **Not a deployment.** `VERCEL`, `VERCEL_ENV` and `APP_DEPLOYED` are unset and `NODE_ENV` is not `production`.
+3. **Pinned identity.** The local trust file exists and is valid (next section).
+4. **Run-time confirmation.** `INTEGRATION_EXPECTED_ENDPOINT` equals the pinned endpoint id.
+5. **Nothing inherited steers the connection.** No libpq-style variable (`PGHOST`, `PGOPTIONS`, `PGDATABASE`, ...) is set.
+6. **Candidate URLs match the pin exactly.** `DATABASE_URL` and `DATABASE_URL_UNPOOLED` come from `.env`; an inherited
+   value that differs is refused. For each one:
+   - the scheme is `postgresql://`, with the default port and no fragment;
+   - the hostname equals the pinned host, character for character (pooled for `DATABASE_URL`, direct for
+     `DATABASE_URL_UNPOOLED`); a host that merely ends in a Neon domain is refused;
+   - the database name equals the pinned one;
+   - only these connection parameters are allowed: `sslmode` (required; `require`, `verify-ca` or `verify-full`),
+     `channel_binding`, `connect_timeout`, `pool_timeout`, `connection_limit`, `pgbouncer`. Anything else is refused,
+     including `options`, which can name another endpoint.
 
-The endpoint id is supplied when the tests are run and is never committed. The guard prints no URL, host or credential.
+When it passes, the guard removes `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` and `OPENAI_API_KEY` from the process, loads
+nothing else from `.env`, and replaces `fetch` with one that reaches only the two pinned hosts over https. The test file
+replaces `lib/stripe` and `lib/openai` with modules that throw on any call and record it; the run asserts that only the
+deliberate probe reached them. The guard prints no URL, host, endpoint id or credential, and its refusal reasons name
+variables and rules only.
 
 Never use this harness with production, `prisma migrate reset`, `prisma db push` or a schema change. Check
 `npx prisma migrate status` before and after a run.
 
+## Trust anchor: the pinned garvit-dev identity
+
+**The problem it solves.** Before this change the only identity the guard knew was `INTEGRATION_EXPECTED_ENDPOINT`, which
+the operator types at run time. If both database URLs and that variable pointed at the same wrong endpoint (production,
+for example), the guard accepted them, because they agreed with each other.
+
+**The approach.** The garvit-dev identity now lives in a separate local file, `.integration-trust.json`, in the repository
+root. It is git-ignored and is written **by a person, once, from the Neon Dashboard**. The candidate URLs and the run-time
+argument must match it; agreeing with each other is no longer enough.
+
+```json
+{
+  "branch": "garvit-dev",
+  "endpointId": "<compute endpoint id of the garvit-dev branch>",
+  "pooledHost": "<endpoint id>-pooler.<region domain>.neon.tech",
+  "directHost": "<endpoint id>.<region domain>.neon.tech",
+  "database": "<database name>",
+  "verifiedOn": "<YYYY-MM-DD, the day these were confirmed in the Dashboard>"
+}
+```
+
+Rules for the file:
+
+- **Source.** Copy every value from the Neon Dashboard: project, branch `garvit-dev`, its compute endpoint, the pooled and
+  direct connection details. Do not copy them from `.env`.
+- **Never generated.** No code in this repository creates, fills or rewrites this file, and nothing derives it from
+  `DATABASE_URL`, `DATABASE_URL_UNPOOLED` or `INTEGRATION_EXPECTED_ENDPOINT`. Do not add a script that does. The guard
+  only reads it, from this fixed path; no variable can point it elsewhere.
+- **Never committed.** It holds a real endpoint identifier. `.gitignore` lists it, and a unit test checks that.
+- **Self-consistent.** The two hosts must be the pooled and direct hosts of `endpointId`, in one Neon domain. Unknown
+  fields are refused. The template above cannot pass as it is.
+- **Changing it** (a new compute endpoint, for example) is a manual step: verify in the Dashboard again and update
+  `verifiedOn`.
+
+**What it does and does not establish.**
+
+| Claim | Status |
+|---|---|
+| The URLs the tests use are exactly the hosts and database a person pinned earlier | Enforced, offline |
+| A wrong endpoint is refused even when every run-time input agrees on it | Enforced; mandatory regression test |
+| The pinned endpoint really is the garvit-dev branch | **Not checked by code.** It rests on the manual Dashboard verification recorded in `verifiedOn` |
+| Independent or live authentication of the branch with Neon | **No.** Nothing asks Neon which branch an endpoint belongs to |
+| A complete network firewall | **No.** Only `fetch` is filtered. The adapter's own transport to the database (a WebSocket to the pooled host) and any other socket do not pass through it |
+
+A person who can edit the trust file can still point it at the wrong database. The file moves that decision out of the
+command line, where one mistyped or copied value could redirect a run, into a deliberate, separately verified step.
+
 ## Running
+
+Requires `.integration-trust.json` (above). Each run needs explicit authorization.
 
 ```bash
 ARRIVEWHOLE_INTEGRATION=garvit-dev INTEGRATION_EXPECTED_ENDPOINT=<garvit-dev compute endpoint id> \
   npx vitest run --config vitest.integration.config.mts
+```
+
+The guard's rules can be tested without any of this, and without a database:
+
+```bash
+npx vitest run integration/guard-rules.unit.test.ts
 ```
 
 ## Fixtures
