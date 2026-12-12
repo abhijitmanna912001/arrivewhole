@@ -1,3 +1,4 @@
+import { BillingPanel } from "@/components/billing/billing-panel"
 import { ShipmentView } from "@/components/shipments/shipment-view"
 
 // Screen 3: evidence, results, and the Billing slot (docs/LLD-ui.md section 7).
@@ -10,7 +11,7 @@ export default async function ShipmentPage(props: PageProps<"/shipments/[id]">) 
     <ShipmentView
       key={id}
       shipmentId={id}
-      billingSlot={<p className="text-ink-muted">Billing is added in the next step.</p>}
+      billingSlot={<BillingPanel shipmentId={id} />}
     />
   )
 }
