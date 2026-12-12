@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  ACTION_BUTTONS,
+  ACTION_HINTS,
+  LIMITS,
   actionButton,
   billingSteps,
   classifyResponse,
   describeError,
+  flowPosition,
+  formatElapsed,
   paymentStamp,
+  phaseFromState,
+  progressText,
   retryDelayMs,
 } from "@/lib/billing-display";
 import type { BillingView } from "@/modules/billing/billing-view";
@@ -71,7 +78,7 @@ describe("describeError (section 17)", () => {
 describe("billingSteps and actions", () => {
   it("offers exactly the nextAction button and nothing for waits, review or NONE", () => {
     expect(actionButton("SAVE_CARD")?.action).toBe("SAVE_CARD");
-    expect(actionButton("COLLECT")?.label).toMatch(/simulated time/);
+    expect(actionButton("COLLECT")?.label).toBe("Collect payment");
     for (const action of ["WAIT_FOR_CARD_WEBHOOK", "WAIT_FOR_PAYMENT_WEBHOOK", "REVIEW_REQUIRED", "NONE"] as const) {
       expect(actionButton(action)).toBeNull();
     }
@@ -105,5 +112,83 @@ describe("retryDelayMs", () => {
     expect(retryDelayMs({ retryAfterSeconds: 0 }, 2000)).toBe(1000);
     expect(retryDelayMs({ retryAfterSeconds: 999 }, 2000)).toBe(60000);
     expect(retryDelayMs({}, 2000)).toBe(2000);
+  });
+});
+
+describe("action buttons", () => {
+  it("use the short labels, with simulated time explained in the hint, not the label", () => {
+    expect(ACTION_BUTTONS).toEqual({
+      SAVE_CARD: "Save card",
+      SEND_USAGE: "Send usage",
+      RECONCILE_USAGE: "Confirm usage totals",
+      CLOSE_PERIOD: "Close period",
+      COLLECT: "Collect payment",
+    });
+    for (const label of Object.values(ACTION_BUTTONS)) expect(label).not.toMatch(/simulated|\(/i);
+    expect(ACTION_HINTS.CLOSE_PERIOD).toContain("simulated time");
+    expect(ACTION_HINTS.COLLECT).toContain("simulated time");
+    expect(Object.keys(ACTION_HINTS).sort()).toEqual(Object.keys(ACTION_BUTTONS).sort());
+  });
+});
+
+describe("waiting", () => {
+  it("only the read-only polling is faster; the POST fallback and the limits are unchanged", () => {
+    expect(LIMITS.readPollEveryMs).toBe(1500);
+    expect(LIMITS.pollEveryMs).toBe(3000);
+    expect(LIMITS.pollForMs).toBe(5 * 60_000);
+    expect(LIMITS.resumableForMs).toBe(5 * 60_000);
+    expect(LIMITS.reconcileEveryMs).toBe(15_000);
+    expect(LIMITS.reconcileForMs).toBe(10 * 60_000);
+    expect(LIMITS.sendUsageCalls).toBe(20);
+    // The server's retryAfterSeconds still decides the wait between POSTs.
+    expect(retryDelayMs({ retryAfterSeconds: 5 }, LIMITS.pollEveryMs)).toBe(5000);
+  });
+
+  it("maps the server's states to progress phases and never invents one", () => {
+    expect(phaseFromState("ADVANCING")).toBe("ADVANCING");
+    expect(phaseFromState("WAITING_FOR_USAGE")).toBe("WAITING_FOR_USAGE");
+    expect(phaseFromState("WAITING_FOR_INVOICE")).toBe("WAITING_FOR_INVOICE");
+    expect(phaseFromState("AWAITING_PAYMENT_WEBHOOK")).toBe("AWAITING_PAYMENT_WEBHOOK");
+    expect(phaseFromState("PENDING")).toBe("USAGE_PENDING");
+    for (const state of ["PAID", "INVOICE_RECONCILED", "RESOLVED", undefined, null, 5]) expect(phaseFromState(state)).toBeNull();
+  });
+
+  it("no progress text claims a payment or a finished step", () => {
+    const phases = ["REQUEST_SENT", "WAITING_FOR_CARD_WEBHOOK", "SENDING_USAGE", "USAGE_PENDING", "WAITING_FOR_USAGE", "ADVANCING", "WAITING_FOR_INVOICE", "AWAITING_PAYMENT_WEBHOOK"] as const;
+    for (const phase of phases) {
+      const text = progressText(phase);
+      expect(text.length).toBeGreaterThan(10);
+      expect(text).not.toMatch(/\bpaid\b|succeeded|complete|done/i);
+    }
+  });
+
+  it("formats elapsed time as minutes and seconds", () => {
+    expect(formatElapsed(0)).toBe("0:00");
+    expect(formatElapsed(999)).toBe("0:00");
+    expect(formatElapsed(7_400)).toBe("0:07");
+    expect(formatElapsed(67_000)).toBe("1:07");
+    expect(formatElapsed(600_000)).toBe("10:00");
+    expect(formatElapsed(-5)).toBe("0:00");
+    expect(formatElapsed(Number.NaN)).toBe("0:00");
+  });
+});
+
+describe("flowPosition (the page's step indicator)", () => {
+  it("Evidence is current until the evidence is rated", () => {
+    expect(flowPosition("DRAFT")).toEqual({ current: 3, allCompleted: false });
+    expect(flowPosition("APPROVED")).toEqual({ current: 3, allCompleted: false });
+  });
+
+  it("Billing is current once rated, while payment is awaited and after a failure", () => {
+    for (const status of ["RATED", "METERED", "INVOICED", "FAILED"]) {
+      expect(flowPosition(status)).toEqual({ current: 5, allCompleted: false });
+    }
+  });
+
+  it("every step is complete only for the stored status PAID", () => {
+    expect(flowPosition("PAID")).toEqual({ current: 5, allCompleted: true });
+    for (const status of ["DRAFT", "APPROVED", "RATED", "METERED", "INVOICED", "FAILED", "paid", "", "UNKNOWN"]) {
+      expect(flowPosition(status).allCompleted).toBe(false);
+    }
   });
 });

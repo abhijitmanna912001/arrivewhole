@@ -10,26 +10,33 @@
 // payment webhook sets. Amounts use formatCents; nothing here computes money
 // beyond showing the view's values.
 import * as React from "react"
+import Link from "next/link"
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { SimulatedBadge } from "@/components/ui/simulated-badge"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import {
+  ACTION_HINTS,
+  BILLING_STATUS_EVENT,
   LIMITS,
   actionButton,
   billingSteps,
   classifyResponse,
   describeError,
+  formatElapsed,
   paymentStamp,
+  phaseFromState,
+  progressText,
   retryDelayMs,
   reviewReasonText,
   type ActionButton,
   type ApiResult,
   type ErrorDisplay,
+  type ProgressPhase,
 } from "@/lib/billing-display"
 import { formatCents } from "@/lib/utils"
 import type { BillingView } from "@/modules/billing/billing-view"
@@ -81,7 +88,13 @@ export function BillingPanel({ shipmentId }: { shipmentId: string }) {
   const [busy, setBusy] = React.useState<string | null>(null)
   const [waitingForCard, setWaitingForCard] = React.useState(false)
   const [offerSendAgain, setOfferSendAgain] = React.useState(false)
+  // What the panel is waiting for, set only from a sent request or a server
+  // answer, and when the wait began. Shown with the elapsed time below.
+  const [progress, setProgress] = React.useState<{ phase: ProgressPhase; startedAt: number } | null>(null)
+  const [elapsedMs, setElapsedMs] = React.useState(0)
+  const lastStatusRef = React.useRef<string | null>(null)
   const controllerRef = React.useRef<AbortController | null>(null)
+  const headingId = React.useId()
   const base = `/api/shipments/${encodeURIComponent(shipmentId)}`
 
   const signal = () => {
@@ -100,18 +113,44 @@ export function BillingPanel({ shipmentId }: { shipmentId: string }) {
     return null
   }, [base])
 
-  /** GET every 3 s, up to 5 minutes, until `done` says stop. GET never moves work forward. */
+  /** GET every 1.5 s, up to 5 minutes, until `done` says stop. GET never moves work forward. */
   const pollView = React.useCallback(
     async (done: (v: BillingView) => boolean) => {
       const until = Date.now() + LIMITS.pollForMs
       while (Date.now() < until && !signal().aborted) {
         const current = await refresh()
         if (current && done(current)) return
-        await sleep(LIMITS.pollEveryMs, signal())
+        await sleep(LIMITS.readPollEveryMs, signal())
       }
     },
     [refresh],
   )
+
+  /** Starts a wait, or moves it to a new phase while keeping when it began. */
+  const showProgress = React.useCallback((phase: ProgressPhase) => {
+    setProgress((previous) => ({ phase, startedAt: previous?.startedAt ?? Date.now() }))
+  }, [])
+
+  // Elapsed waiting time, counted from the clock once a second while waiting.
+  const waitingSince = progress?.startedAt ?? null
+  React.useEffect(() => {
+    if (waitingSince === null) return
+    const update = () => setElapsedMs(Date.now() - waitingSince)
+    update()
+    const timer = setInterval(update, 1000)
+    return () => clearInterval(timer)
+  }, [waitingSince])
+
+  // Tell the host page when the stored status this panel reads has changed, so
+  // it can re-read its own status. The event carries only the shipment id.
+  const storedStatus = view?.status ?? null
+  React.useEffect(() => {
+    if (storedStatus === null) return
+    if (lastStatusRef.current !== null && lastStatusRef.current !== storedStatus) {
+      window.dispatchEvent(new CustomEvent(BILLING_STATUS_EVENT, { detail: { shipmentId } }))
+    }
+    lastStatusRef.current = storedStatus
+  }, [storedStatus, shipmentId])
 
   React.useEffect(() => {
     controllerRef.current = new AbortController()
@@ -120,11 +159,15 @@ export function BillingPanel({ shipmentId }: { shipmentId: string }) {
       const back = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("checkout") === "success"
       if (back && current && !current.card.saved) {
         setWaitingForCard(true)
-        void pollView((v) => v.card.saved).finally(() => setWaitingForCard(false))
+        showProgress("WAITING_FOR_CARD_WEBHOOK")
+        void pollView((v) => v.card.saved).finally(() => {
+          setWaitingForCard(false)
+          setProgress(null)
+        })
       }
     })
     return () => controllerRef.current?.abort()
-  }, [refresh, pollView])
+  }, [refresh, pollView, showProgress])
 
   async function post(url: string, body?: unknown): Promise<ApiResult> {
     return callApi(url, signal(), {
@@ -139,6 +182,9 @@ export function BillingPanel({ shipmentId }: { shipmentId: string }) {
     const until = Date.now() + forMs
     let result = await post(url)
     while (result.kind === "ok" && result.status === 202 && Date.now() < until && !signal().aborted) {
+      // The wait and the repeat are unchanged; the answer's state only updates the message.
+      const phase = phaseFromState((result.body as { state?: unknown } | null)?.state)
+      if (phase) showProgress(phase)
       await sleep(retryDelayMs(result.body, LIMITS.pollEveryMs), signal())
       result = await post(url)
     }
@@ -149,6 +195,7 @@ export function BillingPanel({ shipmentId }: { shipmentId: string }) {
     setActionError(null)
     setOfferSendAgain(false)
     setBusy(action)
+    setProgress({ phase: "REQUEST_SENT", startedAt: Date.now() })
     try {
       if (action === "SAVE_CARD") {
         const result = await post("/api/billing/checkout", { shipmentId })
@@ -161,6 +208,7 @@ export function BillingPanel({ shipmentId }: { shipmentId: string }) {
         }
         if (result.kind === "ok" && result.status === 202) {
           setWaitingForCard(true)
+          showProgress("WAITING_FOR_CARD_WEBHOOK")
           await pollView((v) => v.card.saved)
           setWaitingForCard(false)
           return
@@ -171,6 +219,7 @@ export function BillingPanel({ shipmentId }: { shipmentId: string }) {
 
       if (action === "SEND_USAGE") {
         for (let call = 0; call < LIMITS.sendUsageCalls && !signal().aborted; call += 1) {
+          showProgress("SENDING_USAGE")
           const result = await post(`${base}/send-usage`)
           if (result.kind !== "ok") {
             setActionError(errorOf(result))
@@ -198,6 +247,7 @@ export function BillingPanel({ shipmentId }: { shipmentId: string }) {
             break
           }
           if (state !== "PENDING") break
+          showProgress("USAGE_PENDING")
           await sleep(LIMITS.reconcileEveryMs, signal())
         }
         return
@@ -215,9 +265,13 @@ export function BillingPanel({ shipmentId }: { shipmentId: string }) {
         setActionError(errorOf(result))
         return
       }
-      if (result.status === 200) await pollView((v) => v.status === "PAID" || v.status === "FAILED")
+      if (result.status === 200) {
+        showProgress("AWAITING_PAYMENT_WEBHOOK")
+        await pollView((v) => v.status === "PAID" || v.status === "FAILED")
+      }
     } finally {
       setBusy(null)
+      setProgress(null)
       await refresh()
     }
   }
@@ -347,26 +401,76 @@ export function BillingPanel({ shipmentId }: { shipmentId: string }) {
           </dl>
         ) : null}
 
+        {/* Only for the stored status PAID, which only a verified payment webhook sets. */}
+        {view.status === "PAID" ? (
+          <section aria-labelledby={`${headingId}-complete`} className="space-y-3 border-t border-rule pt-5">
+            <h3 id={`${headingId}-complete`} className="font-heading text-lg">
+              Shipment billing complete
+            </h3>
+            <p className="max-w-prose">
+              The payment has been confirmed by Stripe. You can return home or start another shipment.
+            </p>
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <Link
+                href="/upload"
+                prefetch={false}
+                className={buttonVariants({ className: "min-h-11 px-4 sm:min-h-8" })}
+              >
+                Start a new shipment
+              </Link>
+              <Link
+                href="/"
+                prefetch={false}
+                className={buttonVariants({ variant: "outline", className: "min-h-11 px-4 sm:min-h-8" })}
+              >
+                Back to home
+              </Link>
+            </div>
+          </section>
+        ) : null}
+
         <div aria-live="polite" className="space-y-3">
           {actionError ? <ErrorAlert error={actionError} /> : null}
-          {busy ? <p aria-busy="true">Working on it… this step waits for Stripe and repeats only while it is pending.</p> : null}
-          {waitingForCard && !busy ? <p>Waiting for Stripe to confirm the card (verified webhook).</p> : null}
+          {progress ? <p aria-busy="true">{progressText(progress.phase)}</p> : null}
           {view.nextAction === "WAIT_FOR_PAYMENT_WEBHOOK" && !busy ? <p>Waiting for Stripe&apos;s payment webhook.</p> : null}
         </div>
+        {/* Outside the live region, so the ticking time is not announced every second. */}
+        {progress ? (
+          <p className="font-mono text-sm tabular-nums text-ink-muted">
+            Waiting {formatElapsed(elapsedMs)}
+          </p>
+        ) : null}
+        {button && !progress ? (
+          <p className="max-w-prose text-sm text-ink-muted">{ACTION_HINTS[button.action]}</p>
+        ) : null}
 
         <div className="flex flex-wrap gap-3">
           {button ? (
-            <Button disabled={busy !== null || blocked || waitingForCard} onClick={() => void run(button.action)}>
+            <Button
+              disabled={busy !== null || blocked || waitingForCard}
+              onClick={() => void run(button.action)}
+              className="min-h-11 px-4 sm:min-h-8"
+            >
               {button.label}
             </Button>
           ) : null}
           {offerSendAgain && view.nextAction !== "SEND_USAGE" ? (
-            <Button variant="outline" disabled={busy !== null || blocked} onClick={() => void run("SEND_USAGE")}>
+            <Button
+              variant="outline"
+              disabled={busy !== null || blocked}
+              onClick={() => void run("SEND_USAGE")}
+              className="min-h-11 px-4 sm:min-h-8"
+            >
               Send unconfirmed usage again
             </Button>
           ) : null}
           {view.nextAction === "WAIT_FOR_PAYMENT_WEBHOOK" || view.nextAction === "NONE" ? (
-            <Button variant="outline" disabled={busy !== null} onClick={() => void refresh()}>
+            <Button
+              variant="outline"
+              disabled={busy !== null}
+              onClick={() => void refresh()}
+              className="min-h-11 px-4 sm:min-h-8"
+            >
               Refresh
             </Button>
           ) : null}

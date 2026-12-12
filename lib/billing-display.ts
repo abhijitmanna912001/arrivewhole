@@ -112,11 +112,22 @@ export type BillingStep = { key: "card" | "usage" | "invoice" | "payment"; label
 export type ActionButton = { action: Exclude<NextAction, "WAIT_FOR_CARD_WEBHOOK" | "WAIT_FOR_PAYMENT_WEBHOOK" | "REVIEW_REQUIRED" | "NONE">; label: string };
 
 export const ACTION_BUTTONS: Record<ActionButton["action"], string> = {
-  SAVE_CARD: "Save card (Stripe Checkout)",
-  SEND_USAGE: "Send usage to Stripe",
-  RECONCILE_USAGE: "Confirm Stripe's usage totals",
-  CLOSE_PERIOD: "Close the period and reconcile the invoice",
-  COLLECT: "Collect payment (simulated time)",
+  SAVE_CARD: "Save card",
+  SEND_USAGE: "Send usage",
+  RECONCILE_USAGE: "Confirm usage totals",
+  CLOSE_PERIOD: "Close period",
+  COLLECT: "Collect payment",
+};
+
+/** What the action does, shown as supporting text next to its short button label. */
+export const ACTION_HINTS: Record<ActionButton["action"], string> = {
+  SAVE_CARD: "Opens Stripe Checkout to save a test card. Nothing is charged at this step.",
+  SEND_USAGE: "Sends one meter event to Stripe for each billable carton.",
+  RECONCILE_USAGE: "Checks that Stripe's meter totals match the rated cartons.",
+  CLOSE_PERIOD:
+    "Advances simulated time (a Stripe test clock) to the end of the billing period, then checks Stripe's invoice against the rated cartons.",
+  COLLECT:
+    "Advances simulated time so Stripe finalizes the invoice and charges the saved card. Paid is shown only after Stripe's verified webhook.",
 };
 
 export function actionButton(nextAction: NextAction): ActionButton | null {
@@ -178,8 +189,14 @@ export const LIMITS = {
   reconcileForMs: 10 * 60_000,
   /** close-period and collect: every retryAfterSeconds, up to 5 minutes. */
   resumableForMs: 5 * 60_000,
-  /** After collect (and while waiting for the card webhook): GET every 3 s, up to 5 minutes. */
+  /** Fallback wait before repeating a resumable POST when the server gives no retryAfterSeconds. */
   pollEveryMs: 3_000,
+  /**
+   * Read-only waiting (after collect, and for the card webhook): GET every
+   * 1.5 s, up to 5 minutes. The GET reads the database only and changes
+   * nothing, so a shorter interval only shows a webhook's result sooner.
+   */
+  readPollEveryMs: 1_500,
   pollForMs: 5 * 60_000,
 } as const;
 
@@ -189,3 +206,87 @@ export function retryDelayMs(body: unknown, fallbackMs: number): number {
   if (typeof seconds !== "number" || !Number.isFinite(seconds)) return fallbackMs;
   return Math.min(60, Math.max(1, seconds)) * 1000;
 }
+
+// ---------------------------------------------------------------------------
+// Progress while a step is pending
+// ---------------------------------------------------------------------------
+
+/**
+ * What the panel is waiting for right now. Each phase is set from something
+ * that happened: a request was sent, or the server answered with that state.
+ * None is a guess about how far Stripe has got.
+ */
+export type ProgressPhase =
+  | "REQUEST_SENT"
+  | "WAITING_FOR_CARD_WEBHOOK"
+  | "SENDING_USAGE"
+  | "USAGE_PENDING"
+  | "WAITING_FOR_USAGE"
+  | "ADVANCING"
+  | "WAITING_FOR_INVOICE"
+  | "AWAITING_PAYMENT_WEBHOOK";
+
+const PROGRESS_TEXT: Record<ProgressPhase, string> = {
+  REQUEST_SENT: "Request sent. Waiting for the server's answer.",
+  WAITING_FOR_CARD_WEBHOOK: "Waiting for Stripe's verified webhook to confirm the saved card.",
+  SENDING_USAGE: "Sending meter events to Stripe.",
+  USAGE_PENDING: "Stripe has not finished counting the usage yet. Checking again shortly.",
+  WAITING_FOR_USAGE: "Waiting for Stripe's meter totals to match before the period is closed.",
+  ADVANCING: "Stripe is advancing the test clock. This step repeats until Stripe reports it ready.",
+  WAITING_FOR_INVOICE: "The clock is at the period end. Waiting for Stripe to create the invoice.",
+  AWAITING_PAYMENT_WEBHOOK: "Stripe is collecting the payment. Waiting for its verified webhook.",
+};
+
+export function progressText(phase: ProgressPhase): string {
+  return PROGRESS_TEXT[phase];
+}
+
+/** The phase a resumable step's answer puts the panel in, or null when the answer names no known state. */
+export function phaseFromState(state: unknown): ProgressPhase | null {
+  switch (state) {
+    case "WAITING_FOR_CARD_WEBHOOK":
+    case "WAITING_FOR_USAGE":
+    case "ADVANCING":
+    case "WAITING_FOR_INVOICE":
+    case "AWAITING_PAYMENT_WEBHOOK":
+      return state;
+    case "PENDING":
+      return "USAGE_PENDING";
+    default:
+      return null;
+  }
+}
+
+/** Elapsed waiting time as minutes and seconds, for example "1:07". Never negative. */
+export function formatElapsed(ms: number): string {
+  const total = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+  const seconds = total % 60;
+  return `${Math.floor(total / 60)}:${seconds < 10 ? "0" : ""}${seconds}`;
+}
+
+// ---------------------------------------------------------------------------
+// The page's five-step indicator, from the stored shipment status
+// ---------------------------------------------------------------------------
+
+export type FlowPosition = { current: 3 | 5; allCompleted: boolean };
+
+/**
+ * Before the evidence is rated: Evidence is current. Once rated: steps 1 to 4
+ * are complete and Billing is current, including while a payment is awaited
+ * and after a failed payment. Every step is complete only for PAID, which
+ * only a verified payment webhook stores.
+ */
+export function flowPosition(status: string): FlowPosition {
+  if (status === "PAID") return { current: 5, allCompleted: true };
+  if (status === "RATED" || status === "METERED" || status === "INVOICED" || status === "FAILED") {
+    return { current: 5, allCompleted: false };
+  }
+  return { current: 3, allCompleted: false };
+}
+
+/**
+ * Dispatched on window by BillingPanel when the stored status it reads
+ * changes. It carries only the shipment id: a listener re-reads the status
+ * from the API itself and never takes it from the event.
+ */
+export const BILLING_STATUS_EVENT = "arrivewhole:billing-status-changed";
