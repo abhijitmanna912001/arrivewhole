@@ -67,7 +67,7 @@ The scenario used throughout is a small Indian brassware exporter billing an ove
 | **Usage-based billing** | Each billable carton becomes one Stripe meter event. Stripe aggregates them into one FULL line and one REDUCED line on a subscription-cycle invoice. | Stripe computes the invoice |
 | **Verified payment** | The shipment becomes PAID or FAILED only from a signature-verified Stripe webhook, after the invoice is checked against the rated cartons. | Stripe confirms |
 
-An optional photographic-evidence preview (browser-only: nothing uploaded or saved, and no effect on rating or billing) is **in review and not on `main`**. See [Information awaiting confirmation](#information-awaiting-confirmation).
+An optional photographic-evidence preview (browser-only: nothing uploaded or saved, and no effect on rating or billing) is on `main`, on the Evidence step. Photographs stay in the browser and are never uploaded or saved.
 
 ## Product workflow
 
@@ -343,7 +343,7 @@ These are four different kinds of evidence. They are not interchangeable.
 |---|---|---|---|
 | **Offline unit and service tests** (`npm run test`) | Pure helpers, the rating function, CSV parsing, agreement approval rules, billing services with a fake Stripe port, the webhook dispatcher, access control | **926 tests in 36 files passing** when the `APP_PUBLIC` switch was added (908 at commit `66ba86b`), with lint, build and `tsc` clean | No network, no database, no Stripe. Synthetic objects are not evidence of Stripe behaviour |
 | **Mocked browser validation** | The billing panel on the shipment page: loading, each billing step, paid, failed, manual review, pricing mismatch, access and network errors, button flows, desktop and mobile widths | Checked against a temporary in-browser mock that answered every API call with synthetic data | No real API route, database or Stripe call ran. The redirect to Stripe Checkout was not exercised |
-| **PostgreSQL integration tests** | The real Prisma stores and services against a development Neon branch with a fake Stripe adapter: conditional claims, compare-and-set writes, unique indexes, rollback, concurrent events | One run of 17 tests passed. **Not on `main`** (open pull request), not part of `npm test`, and made before later fixes | Not Stripe behaviour. Any PAID state those fixtures reach is simulated |
+| **PostgreSQL integration tests** | The real Prisma stores and services against a development Neon branch with a fake Stripe adapter: conditional claims, compare-and-set writes, unique indexes, rollback, concurrent events | One run of 17 tests passed. On `main` but **not part of `npm test`** (run separately against a development database), and the run was made before later fixes | Not Stripe behaviour. Any PAID state those fixtures reach is simulated |
 | **Genuine Stripe sandbox evidence** | The **isolated feasibility gate**, run with scripts before the application's billing routes existed ([docs/stripe-gate-report.md](stripe-gate-report.md)) | See below | It proves what Stripe does. It does not prove the application's own concurrency control or recovery |
 
 ### The isolated Stripe gate
@@ -384,7 +384,7 @@ Dates on the Stripe invoice (in 2027) come from the Stripe test clock, which sim
 - **Simulated time.** Billing periods are closed by advancing a Stripe test clock. A production system would bill at the real period end.
 - **Access.** No user accounts or roles. Protection is one shared credential, and the public demo runs with it switched off (`APP_PUBLIC=1`), so anyone with the link can use the sandbox.
 - **No live payments.** Sandbox only, by design.
-- **Photographic evidence** is not on `main`. The preview in review keeps photographs in the browser only and does not verify damage or affect billing.
+- **Photographic evidence** is a browser-only preview. Photographs are not uploaded, stored or checked, do not verify damage, and have no effect on rating or billing.
 
 More limitations specific to billing are listed in [docs/LLD-billing.md](LLD-billing.md) (section 22) and in the [gate report](stripe-gate-report.md).
 
@@ -429,6 +429,5 @@ Everything in this section is a **proposal**. None of it is implemented.
 
 These points were not settled when this README was written. They are listed so that nothing above is read as more certain than it is.
 
-1. **Work in review, not on `main`:** the optional photographic-evidence preview, the PostgreSQL integration test harness, and three presentation changes for the upload screen and homepage.
-2. **Organiser permission** for the pre-event development described above.
-3. **The customer scenario.** The exporter and retailer scenario, and its commercial benefit, are assumptions that have not been validated with real businesses.
+1. **Organiser permission** for the pre-event development described above.
+2. **The customer scenario.** The exporter and retailer scenario, and its commercial benefit, are assumptions that have not been validated with real businesses.

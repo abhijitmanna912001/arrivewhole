@@ -76,7 +76,7 @@ Needs PostgreSQL, an OpenAI key and a Stripe **test** key. For webhooks locally:
 ## Honest status
 
 - Built before the event: product design, the agreement and evidence backend, the Stripe feasibility test. Built during it: the screens, the billing code review and merge, deployment and the end-to-end runs. See [WRITEUP.md](WRITEUP.md).
-- Not built: damage assessment from photos (roadmap only). Logger readings show handling, not proof of damage.
+- Not built: AI damage assessment from photos (roadmap only). The Evidence step has an optional photo preview that stays in the browser: nothing is uploaded, saved, or used in rating or billing. Logger readings show handling, not proof of damage.
 - One shared pair of sandbox prices, one agreement per shipment, no user accounts.
 
 ## Docs
