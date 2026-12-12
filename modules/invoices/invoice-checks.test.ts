@@ -270,8 +270,22 @@ describe("decidePaymentEvent (section 13.1)", () => {
     expect(decide({ type: "invoice.payment_failed", inv: failedInvoice })).toEqual({
       kind: "APPLY_FAILED",
       httpStatus: 200,
-      invoice: { amountPaidCents: 0, amountRemainingCents: 2500 },
+      invoice: { status: "open", amountPaidCents: 0, amountRemainingCents: 2500 },
       shipmentFrom: ["INVOICED"],
+    });
+  });
+
+  it("a verified failure that arrives before invoice.finalized carries the row from draft to open", () => {
+    expect(decide({ type: "invoice.payment_failed", inv: failedInvoice, local: { ...row, status: "draft" } })).toEqual({
+      kind: "APPLY_FAILED",
+      httpStatus: 200,
+      invoice: { status: "open", amountPaidCents: 0, amountRemainingCents: 2500 },
+      shipmentFrom: ["INVOICED"],
+    });
+    // Still only for an invoice Stripe reports open: a draft retrieved invoice is a mismatch.
+    expect(decide({ type: "invoice.payment_failed", inv: { ...failedInvoice, status: "draft" }, local: { ...row, status: "draft" } })).toMatchObject({
+      kind: "NOT_ACKNOWLEDGED",
+      code: "INVOICE_MISMATCH",
     });
   });
 
