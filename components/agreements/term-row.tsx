@@ -208,7 +208,23 @@ function TermRow(props: TermRowProps) {
           <TermEditor {...props} verified={verified} personEntered={personEntered} />
         ) : null}
       </div>
-      <TermClause mode={props.mode} term={term} />
+      <TermClause
+        mode={props.mode}
+        term={term}
+        useClause={
+          // Only while the supporting-sentence field is open, and only for a
+          // clause that was found in the agreement text.
+          props.mode === "draft" && props.draft.editing && term.clause !== null && term.verified
+            ? {
+                label,
+                busy: props.busy,
+                valueIsClear: verified,
+                noteId: `${props.idPrefix}-${termKey}-use-clause-note`,
+                onUse: () => props.onDraftChange({ sentence: term.clause ?? "" }),
+              }
+            : null
+        }
+      />
     </li>
   )
 }
@@ -240,7 +256,24 @@ function DraftBadges({ state }: { state: DraftTermState }) {
   )
 }
 
-function TermClause({ mode, term }: { mode: TermRowProps["mode"]; term: AnyTerm }) {
+type UseClause = {
+  label: string
+  busy: boolean
+  /** False for an unclear term: the clause was quoted but gave no clear value. */
+  valueIsClear: boolean
+  noteId: string
+  onUse: () => void
+}
+
+function TermClause({
+  mode,
+  term,
+  useClause = null,
+}: {
+  mode: TermRowProps["mode"]
+  term: AnyTerm
+  useClause?: UseClause | null
+}) {
   if (term.clause === null) {
     return (
       <p className="text-sm text-ink-muted">
@@ -258,6 +291,27 @@ function TermClause({ mode, term }: { mode: TermRowProps["mode"]; term: AnyTerm 
       <blockquote className="max-w-prose border-l-2 border-brass pl-4 text-base wrap-break-word">
         {term.clause}
       </blockquote>
+      {useClause ? (
+        <div className="flex flex-col gap-2 pt-2">
+          <div>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={useClause.busy}
+              aria-describedby={useClause.noteId}
+              onClick={useClause.onUse}
+            >
+              Use this clause
+              <span className="sr-only"> as the supporting sentence ({useClause.label})</span>
+            </Button>
+          </div>
+          <p id={useClause.noteId} className="max-w-prose text-sm text-ink-muted">
+            {useClause.valueIsClear
+              ? "Copies this clause into the supporting sentence only. The value is not changed; check that the sentence supports the value you enter."
+              : "Copies this clause into the supporting sentence only. It gave no clear value, so it does not set a price, threshold or rule by itself: enter the value yourself. Nothing is approved until you approve."}
+          </p>
+        </div>
+      ) : null}
     </figure>
   )
 }
