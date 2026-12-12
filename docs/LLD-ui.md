@@ -1,6 +1,6 @@
 # LLD: UI (screens for FR1 to FR4, and the Billing slot), proposed
 
-Status: proposed for task U2. U3 (shell, step indicator, unclear badge) is built; U4 to U6 are not. Where this file and the code differ, the code wins.
+Status: proposed for task U2. U3 (shell, step indicator, unclear badge) and U4 (upload screen, `lib/fetch-api.ts`, `ApiErrorAlert`) are built; U5 and U6 are not. Where this file and the code differ, the code wins.
 
 Sources: `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN.md`, `docs/LLD-agreements-evidence.md`,
 `docs/LLD-billing.md` section 17 (BillingPanel boundary only), the five route files under `app/api/contracts` and
@@ -61,8 +61,7 @@ Layout rules:
 `/`, `/agreements/[id]` and `/shipments/[id]` all render inside this shell through `app/layout.tsx`. No page adds its own
 background or outer container.
 
-`app/page.tsx` is still the create-next-app starter (`bg-zinc-50`, a `bg-white` box, `dark:` classes and the Next.js
-logo). It will be replaced entirely by the upload screen in U4.
+`app/page.tsx` is the upload screen (U4, section 5); the create-next-app starter is gone.
 
 ## 3. Step indicator
 
