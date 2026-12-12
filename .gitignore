@@ -48,3 +48,8 @@ next-env.d.ts
 # captured raw webhook payloads and their Stripe-Signature headers, and run
 # state. Never commit, print, upload or share it.
 /.stripe-gate/
+
+# Local trust anchor for the PostgreSQL integration guard (docs/integration-tests.md).
+# Written by a person from the Neon Dashboard; holds the garvit-dev endpoint identity.
+# Never commit it and never generate it from the database URLs.
+/.integration-trust.json

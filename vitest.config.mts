@@ -10,6 +10,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["modules/**/*.test.ts", "lib/**/*.test.ts", "scripts/**/*.test.ts"],
+    // integration/ contributes only its offline unit tests. The PostgreSQL tests
+    // there run through vitest.integration.config.mts alone, never from here.
+    include: ["modules/**/*.test.ts", "lib/**/*.test.ts", "scripts/**/*.test.ts", "integration/**/*.unit.test.ts"],
   },
 });
