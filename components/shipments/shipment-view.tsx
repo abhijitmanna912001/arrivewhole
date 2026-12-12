@@ -8,6 +8,7 @@ import { ApiErrorAlert, type AlertText } from "@/components/api-error-alert"
 import { AgreementClause } from "@/components/shipments/agreement-clause"
 import { CartonTable } from "@/components/shipments/carton-table"
 import { EvidenceUpload } from "@/components/shipments/evidence-upload"
+import { PhotographicEvidence } from "@/components/shipments/photographic-evidence"
 import { RejectedRowsTable } from "@/components/shipments/rejected-rows-table"
 import { ResultCounts } from "@/components/shipments/result-counts"
 import { StepIndicator } from "@/components/step-indicator"
@@ -336,6 +337,8 @@ function ShipmentView({ shipmentId, billingSlot }: Props) {
             {RATED_STATUSES.has(load.view.status) ? (
               <p>Evidence has been uploaded for this shipment. It can be uploaded only once.</p>
             ) : null}
+            {/* Optional, browser-only, and independent of the CSV. The key ties it to this shipment. */}
+            <PhotographicEvidence key={load.view.id} />
           </section>
 
           <section
