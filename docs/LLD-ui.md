@@ -1,6 +1,6 @@
 # LLD: UI (screens for FR1 to FR4, and the Billing slot), proposed
 
-Status: proposed for task U2. U3 (shell, step indicator, unclear badge), U4 (upload screen, `lib/fetch-api.ts`, `ApiErrorAlert`) and U5 (review and approve screen, `lib/usd-input.ts`, `formatAmount` in `lib/display-amounts.ts`) are built; U6 is not. Where this file and the code differ, the code wins.
+Status: proposed for task U2. U3 (shell, step indicator, unclear badge), U4 (upload screen, `lib/fetch-api.ts`, `ApiErrorAlert`) and U5 (review and approve screen, `lib/usd-input.ts`, `formatAmount` in `lib/display-amounts.ts`, sticky top bar, `app/not-found.tsx`) are built; U6 is not. Where this file and the code differ, the code wins.
 
 Sources: `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN.md`, `docs/LLD-agreements-evidence.md`,
 `docs/LLD-billing.md` section 17 (BillingPanel boundary only), the five route files under `app/api/contracts` and
@@ -50,6 +50,7 @@ Layout rules:
 - Top bar: a `<header>` with a 1px `border-b border-rule`, full width. Its inner row uses the same container as the
   content (`mx-auto w-full max-w-[96rem] px-4 sm:px-6 lg:px-10`, full width up to a cap of 96rem), with "ArriveWhole" on the left as a link to
   `/` (`font-serif font-semibold text-xl tracking-tight`) and `<SimulatedBadge />` on the right. The top bar holds nothing else.
+  It is sticky (`sticky top-0 z-10 bg-background`) so it never scrolls away, with `scroll-pt-16` on `<html>` so focused elements are not scrolled under it and the skip link shown fixed above it while focused.
 - Content: `<main id="main" className="mx-auto w-full max-w-[96rem] flex-1 px-4 py-8 sm:px-6 lg:px-10">`. Each page renders its
   `StepIndicator` first, then one `h1`, then its sections. Section headings use `rule-double`.
 - Readable text: long paragraphs inside screens keep a readable line length (`max-w-prose`, about 65ch). Tables, cards

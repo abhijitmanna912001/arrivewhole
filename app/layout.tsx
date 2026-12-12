@@ -30,7 +30,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
-      className={`${fraunces.variable} ${geistSans.variable} ${geistMono.variable} h-full bg-background antialiased`}
+      className={`${fraunces.variable} ${geistSans.variable} ${geistMono.variable} h-full scroll-pt-16 bg-background antialiased`}
     >
       <body className="min-h-full flex flex-col bg-background text-foreground font-sans">
         <AppShell>{children}</AppShell>
