@@ -45,9 +45,9 @@ Built for the **Stripe × The Product Folks "Make It Count" Hackathon 2026**.
 |---|---|
 | Payment mode | Stripe **sandbox**. Test cards only; billing periods are advanced with Stripe test clocks ("simulated time"). |
 | Data | Synthetic. The buyer, the agreement and the logger readings are sample data, labelled "Simulated data" in the UI. |
-| Public | The landing page (`/`). |
-| Access required | Every other page and API route sits behind one shared HTTP Basic credential. It is given to judges privately through the organisers and is not in this repository. |
-| Not behind the credential | `GET /api/health` and `POST /api/webhooks/stripe` (the webhook is authenticated by its Stripe signature instead). |
+| Access | The demo deployment is **open to anyone, without a password**, for judging (`APP_PUBLIC=1`). Everything runs against the Stripe sandbox with synthetic data. |
+| Protection | Access control is built in and on by default for any deployment: one shared HTTP Basic credential, switched off only by setting `APP_PUBLIC=1`. Removing that variable turns the password back on. |
+| Never behind the credential | `GET /api/health` and `POST /api/webhooks/stripe` (the webhook is authenticated by its Stripe signature instead). |
 
 ## Problem
 
@@ -235,7 +235,31 @@ Code is layered as route handler → service → database, with four modules (`a
 
 ## Screenshots
 
-No screenshots are committed to the repository yet. The public landing page can be seen at the [live demo](#live-demo); the other screens need the shared credential.
+All screenshots are from the deployed application on 12 December 2026, using synthetic data and the Stripe sandbox. The vague sample agreement (`samples/sample-agreement-unclear.pdf`) and the evidence sample (`samples/sample-evidence.csv`) were used.
+
+**Reviewing an agreement.** Two of five terms were extracted and verified; the three the agreement does not state are marked for a person to fill in.
+
+![Agreement review summary](docs/screenshots/01-agreement-review-summary.png)
+
+**"Use this clause"** copies the quoted sentence into the supporting-sentence field only. It sets no price, threshold or rule: the person enters the value, and the sentence is checked against the agreement text when the terms are approved.
+
+![Use this clause](docs/screenshots/02-use-this-clause.png)
+
+**Approved terms, ready for evidence.** The terms are locked, and the notes under Evidence say what logger readings can and cannot show.
+
+![Shipment with approved terms](docs/screenshots/03-shipment-evidence.png)
+
+**Billing.** Rated cartons (5 full, 2 reduced, 1 held for review and not billed), the expected subtotal of $25.00, and the four billing steps.
+
+![Billing before usage is sent](docs/screenshots/04-billing-ready-to-send-usage.png)
+
+**Invoice reconciled, payment next.** Stripe confirmed all 7 billable cartons and the invoice matches the rated cartons.
+
+![Awaiting payment](docs/screenshots/05-billing-awaiting-payment.png)
+
+**Paid.** The status changes to paid only after Stripe's verified `invoice.paid` webhook.
+
+![Paid after a verified webhook](docs/screenshots/06-billing-paid.png)
 
 ## Local setup
 
@@ -274,7 +298,8 @@ Copy [.env.example](.env.example) to `.env` and fill in your own values. Never c
 | `BILLING_SIMULATED_TIME` | Must be `true` for the billing steps (they use Stripe test clocks). Not listed in `.env.example` | `true` |
 | `APP_BASE_URL` | Application origin, used for Checkout return URLs and, in a deployment, origin checks | `http://localhost:3000` |
 | `APP_DEPLOYED` | Leave empty locally. Any value turns access control on | |
-| `APP_BASIC_AUTH_USER`, `APP_BASIC_AUTH_PASSWORD` | Shared credential, required only in a deployment | `<user>`, `<20+ character password>` |
+| `APP_BASIC_AUTH_USER`, `APP_BASIC_AUTH_PASSWORD` | Shared credential, required in a deployment unless `APP_PUBLIC=1` | `<user>`, `<20+ character password>` |
+| `APP_PUBLIC` | Set to exactly `1` to switch access control off (the public demo). Any other value, or unset, keeps it on | |
 | `GATE_RECEIVER_PORT` | Optional, only for the isolated gate's local webhook receiver | `4243` |
 
 Local `next dev` stays open: access control applies only when `VERCEL` or `APP_DEPLOYED` is set.
@@ -345,7 +370,7 @@ These are four different kinds of evidence. They are not interchangeable.
 
 | Kind | What it covers | Result | What it does not show |
 |---|---|---|---|
-| **Offline unit and service tests** (`npm run test`) | Pure helpers, the rating function, CSV parsing, agreement approval rules, billing services with a fake Stripe port, the webhook dispatcher, access control | **908 tests in 36 files passing** on `main` at commit `66ba86b`, with lint, build and `tsc` clean | No network, no database, no Stripe. Synthetic objects are not evidence of Stripe behaviour |
+| **Offline unit and service tests** (`npm run test`) | Pure helpers, the rating function, CSV parsing, agreement approval rules, billing services with a fake Stripe port, the webhook dispatcher, access control | **926 tests in 36 files passing** when the `APP_PUBLIC` switch was added (908 at commit `66ba86b`), with lint, build and `tsc` clean | No network, no database, no Stripe. Synthetic objects are not evidence of Stripe behaviour |
 | **Mocked browser validation** | The billing panel on the shipment page: loading, each billing step, paid, failed, manual review, pricing mismatch, access and network errors, button flows, desktop and mobile widths | Checked against a temporary in-browser mock that answered every API call with synthetic data | No real API route, database or Stripe call ran. The redirect to Stripe Checkout was not exercised |
 | **PostgreSQL integration tests** | The real Prisma stores and services against a development Neon branch with a fake Stripe adapter: conditional claims, compare-and-set writes, unique indexes, rollback, concurrent events | One run of 17 tests passed. **Not on `main`** (open pull request), not part of `npm test`, and made before later fixes | Not Stripe behaviour. Any PAID state those fixtures reach is simulated |
 | **Genuine Stripe sandbox evidence** | The **isolated feasibility gate**, run with scripts before the application's billing routes existed ([docs/stripe-gate-report.md](docs/stripe-gate-report.md)) | See below | It proves what Stripe does. It does not prove the application's own concurrency control or recovery |
@@ -366,7 +391,16 @@ It also showed that resending all seven meter events with the same identifier wa
 
 ### Application-level payment
 
-**An end-to-end sandbox payment through the deployed application is not documented in this repository yet.** The team will confirm the result of the application-level demonstration separately; until then, the gate above is the only genuine Stripe evidence here.
+On 12 December 2026 the full flow ran end to end through the **deployed application**, twice: at about 1:25 PM IST and again at about 3:07 PM IST on the version that includes the billing presentation changes. Each run used a fresh shipment of eight cartons.
+
+| Step | Result |
+|---|---|
+| Card | Saved through Stripe Checkout in setup mode, with the test card. The application showed it as saved only after a verified `checkout.session.completed` webhook. |
+| Usage | Seven meter events, one per billable carton (5 full, 2 reduced). The eighth carton was held for review and not billed. Stripe confirmed all seven. |
+| Invoice | $25.00, reconciled against the rated cartons before collection. |
+| Payment | Collected with the Stripe test card (Visa 4242). The shipment became PAID only after a verified `invoice.paid` webhook. The Stripe-hosted invoice shows Paid. |
+
+Dates on the Stripe invoice (in 2027) come from the Stripe test clock, which simulates the passing of a billing period. Waiting for Stripe to finalise the invoice and collect the payment takes a few seconds to a minute; the application waits and does not skip or fake any step.
 
 ## Current limitations
 
@@ -377,7 +411,7 @@ It also showed that resending all seven meter events with the same identifier wa
 - **One agreement, one shipment, one evidence file.** Evidence can be uploaded once per shipment.
 - **REVIEW cartons stay unbilled.** There is no workflow yet for resolving a held carton.
 - **Simulated time.** Billing periods are closed by advancing a Stripe test clock. A production system would bill at the real period end.
-- **Shared access.** One shared credential; no user accounts or roles.
+- **Access.** No user accounts or roles. Protection is one shared credential, and the public demo runs with it switched off (`APP_PUBLIC=1`), so anyone with the link can use the sandbox.
 - **No live payments.** Sandbox only, by design.
 - **Photographic evidence** is not on `main`. The preview in review keeps photographs in the browser only and does not verify damage or affect billing.
 
@@ -424,9 +458,6 @@ Everything in this section is a **proposal**. None of it is implemented.
 
 These points were not settled when this README was written. They are listed so that nothing above is read as more certain than it is.
 
-1. **Application-level sandbox payment.** The result of a full run through the deployed application (test card, verified `invoice.paid`, $25.00) is to be confirmed by the team and added here with its evidence.
-2. **Deployed configuration.** Which commit the live demo serves, and whether its webhooks arrive through a registered sandbox endpoint or Stripe CLI forwarding.
-3. **Screenshots.** None are committed yet.
-4. **Work in review, not on `main`:** the optional photographic-evidence preview, three agreement-review improvements (clearer badges for unclear terms, a "Use this clause" button, a review summary), and the PostgreSQL integration test harness.
-5. **Organiser permission** for the pre-event development described above.
-6. **The customer scenario.** The exporter and retailer scenario, and its commercial benefit, are assumptions that have not been validated with real businesses.
+1. **Work in review, not on `main`:** the optional photographic-evidence preview, the PostgreSQL integration test harness, and three presentation changes for the upload screen and homepage.
+2. **Organiser permission** for the pre-event development described above.
+3. **The customer scenario.** The exporter and retailer scenario, and its commercial benefit, are assumptions that have not been validated with real businesses.
