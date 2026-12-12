@@ -307,6 +307,14 @@ function ShipmentView({ shipmentId, billingSlot }: Props) {
               </h2>
               <SimulatedBadge />
             </div>
+            <div className="flex max-w-prose flex-col gap-1 text-sm text-ink-muted">
+              <p>
+                The submitted logger readings are evaluated against the approved commercial
+                agreement. They provide evidence of handling conditions, not independent proof of
+                physical damage or authenticity.
+              </p>
+              <p>This version does not authenticate the source of an uploaded CSV.</p>
+            </div>
             {load.view.status === "DRAFT" ? (
               <Alert>
                 <AlertTitle>The agreement for this shipment is not approved yet.</AlertTitle>
