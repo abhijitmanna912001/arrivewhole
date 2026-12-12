@@ -2,7 +2,8 @@
 // Applies the shared access control in lib/access.ts to every page and API
 // route in a deployment. Local `next dev` and `next start` stay open.
 //
-// Exempt, by exact method and exact path only:
+// Exempt, by exact method, path and query combination only:
+// - GET or HEAD /                   (landing page; no query string)
 // - GET /api/health                 (uptime check; returns no data)
 // - POST /api/webhooks/stripe       (Stripe authenticates by its raw-body signature;
 //                                    the handler verifies it. Not implemented in R1.)
@@ -14,8 +15,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { accessDeniedResponse, checkAccess } from "./lib/access";
 
-/** True only for the exact public method and path pairs listed above. */
-export function isExemptRequest(method: string, pathname: string): boolean {
+/** True only for the exact public method, path and query combinations listed above. */
+export function isExemptRequest(method: string, pathname: string, search = ""): boolean {
+  if ((method === "GET" || method === "HEAD") && pathname === "/" && search === "") return true;
   if (method === "GET" && pathname === "/api/health") return true;
   if (method === "POST" && pathname === "/api/webhooks/stripe") return true;
   if ((method === "GET" || method === "HEAD") && pathname === "/favicon.ico") return true;
@@ -23,7 +25,7 @@ export function isExemptRequest(method: string, pathname: string): boolean {
 }
 
 export function proxy(request: NextRequest) {
-  if (isExemptRequest(request.method, request.nextUrl.pathname)) return NextResponse.next();
+  if (isExemptRequest(request.method, request.nextUrl.pathname, request.nextUrl.search)) return NextResponse.next();
   const decision = checkAccess(request);
   if (!decision.allowed) return accessDeniedResponse(decision);
   return NextResponse.next();

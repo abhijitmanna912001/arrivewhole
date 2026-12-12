@@ -66,7 +66,9 @@ describe("matcher", () => {
 });
 
 describe("isExemptRequest", () => {
-  it("exempts exactly the agreed method and path pairs", () => {
+  it("exempts exactly the agreed method, path and query combinations", () => {
+    expect(isExemptRequest("GET", "/")).toBe(true);
+    expect(isExemptRequest("HEAD", "/")).toBe(true);
     expect(isExemptRequest("GET", "/api/health")).toBe(true);
     expect(isExemptRequest("POST", "/api/webhooks/stripe")).toBe(true);
     expect(isExemptRequest("GET", "/favicon.ico")).toBe(true);
@@ -91,9 +93,14 @@ describe("isExemptRequest", () => {
     ["POST", "/api/billing/checkout"],
     ["POST", "/favicon.ico"],
     ["GET", "/favicon.ico/x"],
-    ["GET", "/"],
+    ["POST", "/"],
   ])("does not exempt %s %s", (method, path) => {
     expect(isExemptRequest(method, path)).toBe(false);
+  });
+
+  it("does not exempt the landing page when it has a query string", () => {
+    expect(isExemptRequest("GET", "/", "?x=1")).toBe(false);
+    expect(isExemptRequest("HEAD", "/", "?x=1")).toBe(false);
   });
 });
 
@@ -109,7 +116,7 @@ describe("proxy in a deployment", () => {
   it.each(["preview", "production"] as const)("requires credentials for pages and APIs on %s", (vercelEnv) => {
     deployed(vercelEnv);
     for (const [method, path] of [
-      ["GET", "/"],
+      ["GET", "/upload"],
       ["GET", "/shipments/123"],
       ["GET", "/api/contracts/123"],
       ["POST", "/api/contracts"],
@@ -124,9 +131,15 @@ describe("proxy in a deployment", () => {
     }
   });
 
+  it("lets unauthenticated GET and HEAD requests to the landing page through", () => {
+    deployed();
+    expect(passesThrough(call("GET", "/"))).toBe(true);
+    expect(passesThrough(call("HEAD", "/"))).toBe(true);
+  });
+
   it("lets valid credentials through", () => {
     deployed();
-    expect(passesThrough(call("GET", "/", { authorization: AUTH }))).toBe(true);
+    expect(passesThrough(call("GET", "/upload", { authorization: AUTH }))).toBe(true);
     expect(passesThrough(call("POST", "/api/contracts", { authorization: AUTH, origin: APP }))).toBe(true);
     expect(passesThrough(call("POST", "/api/contracts", { authorization: AUTH }))).toBe(true);
   });
@@ -145,9 +158,12 @@ describe("proxy in a deployment", () => {
     expect(passesThrough(call("GET", "/favicon.ico"))).toBe(true);
   });
 
-  it("protects look-alike paths and other methods on exempt paths", () => {
+  it("protects look-alike paths, queried landing requests and other methods on exempt paths", () => {
     deployed();
     for (const [method, path] of [
+      ["POST", "/"],
+      ["GET", "/?x=1"],
+      ["HEAD", "/?x=1"],
       ["POST", "/api/health"],
       ["GET", "/api/health/"],
       ["GET", "/api/healthz"],
@@ -163,7 +179,7 @@ describe("proxy in a deployment", () => {
   it("fails closed with 503 when the deployment is not configured, but keeps exemptions working", () => {
     deployed();
     vi.stubEnv("APP_BASIC_AUTH_PASSWORD", "");
-    expect(call("GET", "/", { authorization: AUTH }).status).toBe(503);
+    expect(call("GET", "/upload", { authorization: AUTH }).status).toBe(503);
     expect(call("POST", "/api/contracts", { authorization: AUTH }).status).toBe(503);
     expect(passesThrough(call("GET", "/api/health"))).toBe(true);
     expect(passesThrough(call("POST", "/api/webhooks/stripe"))).toBe(true);
@@ -173,12 +189,12 @@ describe("proxy in a deployment", () => {
     deployed();
     vi.stubEnv("APP_DEPLOYED", "0");
     vi.stubEnv("NODE_ENV", "development");
-    expect(call("GET", "/").status).toBe(401);
+    expect(call("GET", "/upload").status).toBe(401);
   });
 
   it("never puts credentials in the response", async () => {
     deployed();
-    const response = call("GET", "/", { authorization: `Basic ${Buffer.from(`${USER}:not-the-password-xyz`).toString("base64")}` });
+    const response = call("GET", "/upload", { authorization: `Basic ${Buffer.from(`${USER}:not-the-password-xyz`).toString("base64")}` });
     const text = await response.text();
     expect(text).not.toContain(USER);
     expect(text).not.toContain("not-the-password-xyz");
