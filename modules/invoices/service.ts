@@ -80,9 +80,11 @@ export const prismaInvoiceStore: InvoiceStore = {
           await tx.shipment.updateMany({ where: { id: shipmentId, status: { in: ["INVOICED", "FAILED"] } }, data: { status: "PAID" } });
           return true;
         case "APPLY_FAILED":
+          // The retrieved invoice was verified open. A row still `draft` (the failure arrived
+          // before invoice.finalized) moves forward with it; a paid row is never touched.
           await tx.invoice.updateMany({
             where: { stripeInvoiceId, status: { not: "paid" } },
-            data: { amountPaidCents: 0, amountRemainingCents: decision.invoice.amountRemainingCents },
+            data: { status: decision.invoice.status, amountPaidCents: 0, amountRemainingCents: decision.invoice.amountRemainingCents },
           });
           await tx.shipment.updateMany({ where: { id: shipmentId, status: "INVOICED" }, data: { status: "FAILED" } });
           return true;
