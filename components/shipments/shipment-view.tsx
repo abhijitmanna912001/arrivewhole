@@ -14,6 +14,7 @@ import { StepIndicator } from "@/components/step-indicator"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { SimulatedBadge } from "@/components/ui/simulated-badge"
 import { Skeleton } from "@/components/ui/skeleton"
+import { BILLING_STATUS_EVENT, flowPosition } from "@/lib/billing-display"
 import { formatAmount } from "@/lib/display-amounts"
 import { fetchApi, type FetchApiFailure } from "@/lib/fetch-api"
 import type { ShipmentView as ShipmentViewType, UploadResponse } from "@/modules/evidence/mappers"
@@ -172,6 +173,28 @@ function ShipmentView({ shipmentId, billingSlot }: Props) {
     return () => controller.abort()
   }, [shipmentId])
 
+  // BillingPanel announces that the stored status it reads has changed (for
+  // example to PAID after the verified webhook). This view then re-reads the
+  // status from its own API and keeps everything else as it is. The event is
+  // only a signal: the status always comes from the GET, never from the event.
+  useEffect(() => {
+    function handleBillingStatus(event: Event) {
+      const detail = (event as CustomEvent<{ shipmentId?: unknown }>).detail
+      if (detail?.shipmentId !== shipmentId) return
+      const signal = lifetime.current?.signal
+      void fetchShipment(shipmentId, signal).then((next) => {
+        if (signal?.aborted || next.kind !== "loaded") return
+        setLoad((previous) =>
+          previous.kind === "loaded"
+            ? { kind: "loaded", view: { ...previous.view, status: next.view.status } }
+            : previous
+        )
+      })
+    }
+    window.addEventListener(BILLING_STATUS_EVENT, handleBillingStatus)
+    return () => window.removeEventListener(BILLING_STATUS_EVENT, handleBillingStatus)
+  }, [shipmentId])
+
   function handleRated(response: UploadResponse) {
     if (load.kind !== "loaded") return
     flushSync(() => {
@@ -204,11 +227,13 @@ function ShipmentView({ shipmentId, billingSlot }: Props) {
   }
 
   const rated = load.kind === "loaded" && RATED_STATUSES.has(load.view.status)
-  const currentStep = rated ? 4 : 3
+  // Steps 1 to 4 are complete once the evidence is rated and Billing is
+  // current; every step is complete only for the stored status PAID.
+  const position = load.kind === "loaded" ? flowPosition(load.view.status) : flowPosition("")
 
   return (
     <>
-      <StepIndicator current={currentStep} />
+      <StepIndicator current={position.current} allCompleted={position.allCompleted} />
       <h1 className="mt-8 text-3xl">Shipment</h1>
 
       {notice ? (

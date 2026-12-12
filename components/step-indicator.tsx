@@ -13,14 +13,22 @@ const STEPS = [
 
 // State is never shown by colour alone: completed steps get a check icon and
 // hidden text, the current step gets semibold text, a brass rule and aria-current.
-function StepIndicator({ current }: { current: 1 | 2 | 3 | 4 | 5 }) {
+// allCompleted marks every step complete and none current: the shipment page
+// passes it only when the stored shipment status is PAID.
+function StepIndicator({
+  current,
+  allCompleted = false,
+}: {
+  current: 1 | 2 | 3 | 4 | 5
+  allCompleted?: boolean
+}) {
   return (
     <nav aria-label="Progress">
       {/* items-start keeps the text aligned although only the current step has a bottom rule */}
       <ol className="flex flex-wrap items-start gap-x-6 gap-y-2 text-sm sm:gap-x-10">
         {STEPS.map((step) => {
-          const isCurrent = step.number === current
-          const isCompleted = step.number < current
+          const isCurrent = !allCompleted && step.number === current
+          const isCompleted = allCompleted || step.number < current
 
           return (
             <li
