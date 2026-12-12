@@ -20,7 +20,7 @@ function AppShell({ children }: { children: ReactNode }) {
           so focused elements are not scrolled under it. */}
       <header className="sticky top-0 z-10 border-b border-rule bg-background">
         <div className="mx-auto flex w-full max-w-[96rem] items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-10">
-          <Link href="/" className="font-serif text-xl font-semibold tracking-tight">
+          <Link href="/" prefetch={false} className="font-serif text-xl font-semibold tracking-tight">
             ArriveWhole
           </Link>
           <SimulatedBadge />

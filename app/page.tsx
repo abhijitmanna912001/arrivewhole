@@ -45,6 +45,7 @@ export default function Home() {
         <p className="mt-6">
           <Link
             href="/upload"
+            prefetch={false}
             className={buttonVariants({ size: "lg", className: "w-full sm:w-auto" })}
           >
             Start with an agreement
