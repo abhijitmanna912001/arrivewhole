@@ -253,11 +253,16 @@ export type PaymentEventDecision =
       invoice: { status: "paid"; amountPaidCents: number; amountRemainingCents: 0 };
       shipmentFrom: readonly ["INVOICED", "FAILED"];
     }
-  /** Record; amounts; Shipment INVOICED -> FAILED. 200. */
+  /**
+   * Record; amounts; Shipment INVOICED -> FAILED. 200. The row also moves to
+   * `open`: the failure is only applied when the retrieved invoice is open,
+   * and invoice.payment_failed can arrive before invoice.finalized, which
+   * would otherwise leave a FAILED shipment with a `draft` row.
+   */
   | {
       kind: "APPLY_FAILED";
       httpStatus: 200;
-      invoice: { amountPaidCents: 0; amountRemainingCents: number };
+      invoice: { status: "open"; amountPaidCents: 0; amountRemainingCents: number };
       shipmentFrom: readonly ["INVOICED"];
     }
   /** Not recorded, not applied: Stripe must deliver it again. 503. */
@@ -360,7 +365,7 @@ export function decidePaymentEvent(input: {
   return {
     kind: "APPLY_FAILED",
     httpStatus: 200,
-    invoice: { amountPaidCents: 0, amountRemainingCents: invoice.amount_remaining },
+    invoice: { status: "open", amountPaidCents: 0, amountRemainingCents: invoice.amount_remaining },
     shipmentFrom: ["INVOICED"],
   };
 }
