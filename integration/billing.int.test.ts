@@ -540,7 +540,7 @@ describe("8. concurrent payment events (simulated test state, not payment eviden
     expect((await applyInvoiceEvent(eventInput(f, inv, "invoice.paid", evt("p2"), "FAILED", "open"))).status).toBe(200);
     expect(await shipmentStatus(f.shipmentId)).toBe("PAID");
     // A failure applied directly after PAID (bypassing the decision layer) still changes nothing.
-    const lateFailure: PaymentEventDecision = { kind: "APPLY_FAILED", httpStatus: 200, invoice: { amountPaidCents: 0, amountRemainingCents: 2500 }, shipmentFrom: ["INVOICED"] };
+    const lateFailure: PaymentEventDecision = { kind: "APPLY_FAILED", httpStatus: 200, invoice: { status: "open", amountPaidCents: 0, amountRemainingCents: 2500 }, shipmentFrom: ["INVOICED"] };
     expect(await prismaInvoiceStore.applyInTransaction(evt("f3"), f.shipmentId, inv, lateFailure)).toBe(true);
     expect(await shipmentStatus(f.shipmentId)).toBe("PAID");
     expect(await prisma.invoice.findUniqueOrThrow({ where: { stripeInvoiceId: inv } })).toMatchObject({ status: "paid", amountPaidCents: 2500, amountRemainingCents: 0 });
