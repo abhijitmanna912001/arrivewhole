@@ -8,13 +8,17 @@ import { SimulatedBadge } from "@/components/ui/simulated-badge"
 function AppShell({ children }: { children: ReactNode }) {
   return (
     <>
+      {/* Fixed while focused, above the sticky top bar, so it shows wherever
+          the page is scrolled and its focus outline is never covered. */}
       <a
         href="#main"
-        className="sr-only focus:not-sr-only focus:m-2 focus:self-start focus:px-3 focus:py-2"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-20 focus:border focus:border-rule focus:bg-background focus:px-3 focus:py-2"
       >
         Skip to main content
       </a>
-      <header className="border-b border-rule">
+      {/* Sticky, so the bar never scrolls away. <html> has scroll-pt-16 (app/layout.tsx)
+          so focused elements are not scrolled under it. */}
+      <header className="sticky top-0 z-10 border-b border-rule bg-background">
         <div className="mx-auto flex w-full max-w-[96rem] items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-10">
           <Link href="/" className="font-serif text-xl font-semibold tracking-tight">
             ArriveWhole

@@ -178,8 +178,29 @@
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
+  /*
+   * Pointer on anything that acts on click, not-allowed when disabled. The file
+   * input itself carries the cursor (its button inherits it in Chrome and
+   * Safari); the ::file-selector-button rules are separate so a browser that
+   * rejected the pseudo-element would drop only those rules, not the list.
+   * Button and Input also set disabled:pointer-events-none, so their disabled
+   * state shows the parent's cursor instead.
+   */
   button:not(:disabled),
-  [role="button"]:not(:disabled) {
+  [role="button"]:not([aria-disabled="true"]),
+  a[href],
+  input[type="file"]:not(:disabled) {
     cursor: pointer;
+  }
+  input[type="file"]:not(:disabled)::file-selector-button {
+    cursor: pointer;
+  }
+  button:disabled,
+  [role="button"][aria-disabled="true"],
+  input[type="file"]:disabled {
+    cursor: not-allowed;
+  }
+  input[type="file"]:disabled::file-selector-button {
+    cursor: not-allowed;
   }
 }
