@@ -15,10 +15,13 @@ import { useRouter } from "next/navigation"
 
 import {
   TERM_KEYS,
+  TERM_LABELS,
   TermRow,
+  draftTermState,
   enteredValue,
   initialDraft,
   isPersonEntered,
+  isVerifiedTerm,
   termFocusId,
   type TermDraft,
   type TermErrors,
@@ -385,6 +388,89 @@ type ApproveAlert =
   | { kind: "failure"; failure: FetchApiFailure }
   | { kind: "problems"; problems: string[] }
 
+/**
+ * A reading aid above the terms. "From the agreement" is the extraction result
+ * and never changes while editing; "Your draft" follows what is filled in now.
+ * It decides nothing: the Approve checks and the API still validate the form.
+ */
+function DraftSummary({
+  idPrefix,
+  terms,
+  drafts,
+}: {
+  idPrefix: string
+  terms: TermsView
+  drafts: Record<TermKey, TermDraft>
+}) {
+  const headingId = `${idPrefix}-summary`
+  const verifiedCount = TERM_KEYS.filter((key) => isVerifiedTerm(terms[key])).length
+  const unclearCount = TERM_KEYS.length - verifiedCount
+  const states = TERM_KEYS.map((key) => ({ key, state: draftTermState(key, terms[key], drafts[key]) }))
+  const awaiting = states.filter(({ state }) => state === "awaiting").map(({ key }) => key)
+  const entered = states.filter(({ state }) => state === "entered").length
+  const edited = states.filter(({ state }) => state === "edited").length
+
+  function goToTerm(key: TermKey) {
+    const field = document.getElementById(termFocusId(idPrefix, key, "value"))
+    if (!field) return
+    // Centred, so the sticky top bar never covers the field.
+    field.scrollIntoView({ block: "center" })
+    field.focus({ preventScroll: true })
+  }
+
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col gap-4">
+      <h2 id={headingId} className="rule-double text-xl">
+        Summary
+      </h2>
+      <dl className="grid gap-x-10 gap-y-4 sm:grid-cols-2">
+        <div className="flex flex-col gap-1">
+          <dt className="text-sm text-ink-muted">From the agreement</dt>
+          <dd>
+            <span className="font-mono tabular-nums">{verifiedCount}</span> of{" "}
+            <span className="font-mono tabular-nums">{TERM_KEYS.length}</span> terms extracted and
+            verified, <span className="font-mono tabular-nums">{unclearCount}</span> unclear
+          </dd>
+        </div>
+        <div className="flex flex-col gap-1">
+          <dt className="text-sm text-ink-muted">Your draft</dt>
+          <dd>
+            <span className="font-mono tabular-nums">{awaiting.length}</span> awaiting your input
+            {entered > 0 ? (
+              <>
+                , <span className="font-mono tabular-nums">{entered}</span> entered by you
+              </>
+            ) : null}
+            {edited > 0 ? (
+              <>
+                , <span className="font-mono tabular-nums">{edited}</span> verified value
+                {edited === 1 ? "" : "s"} changed by you
+              </>
+            ) : null}
+          </dd>
+        </div>
+      </dl>
+      {awaiting.length > 0 ? (
+        <nav aria-label="Terms awaiting your input" className="flex flex-col gap-2">
+          <p className="text-sm text-ink-muted">Go to a term that still needs a value and a supporting sentence:</p>
+          <ul className="flex flex-wrap gap-2">
+            {awaiting.map((key) => (
+              <li key={key}>
+                <Button type="button" variant="outline" onClick={() => goToTerm(key)}>
+                  {TERM_LABELS[key]}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      ) : null}
+      <p className="max-w-prose text-sm text-ink-muted">
+        This summary only counts what is filled in. Every value and sentence is still checked when you approve.
+      </p>
+    </section>
+  )
+}
+
 function initialDrafts(terms: TermsView): Record<TermKey, TermDraft> {
   return {
     currency: initialDraft("currency", terms.currency),
@@ -528,6 +614,7 @@ function DraftReview({
 
   return (
     <form onSubmit={handleSubmit} className="flex flex-col gap-10">
+      <DraftSummary idPrefix={id} terms={view.terms} drafts={drafts} />
       <TermsSection headingId={`${id}-terms`}>
         {TERM_KEYS.map((key) => (
           <TermRow
