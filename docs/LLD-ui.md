@@ -1,6 +1,6 @@
 # LLD: UI (screens for FR1 to FR4, and the Billing slot), proposed
 
-Status: proposed for task U2. U3 (shell, step indicator, unclear badge), U4 (upload screen, `lib/fetch-api.ts`, `ApiErrorAlert`) and U5 (review and approve screen, `lib/usd-input.ts`, `formatAmount` in `lib/display-amounts.ts`, sticky top bar, `app/not-found.tsx`) are built; U6 is not. Where this file and the code differ, the code wins.
+Status: proposed for task U2. U3 (shell, step indicator, unclear badge), U4 (upload screen, `lib/fetch-api.ts`, `ApiErrorAlert`) and U5 (review and approve screen, `lib/usd-input.ts`, `formatAmount` in `lib/display-amounts.ts`, sticky top bar, `app/not-found.tsx`) and U4b (landing page at `/`, upload moved to `/upload`, pointer cursors) are built; U6 is not. Where this file and the code differ, the code wins.
 
 Sources: `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN.md`, `docs/LLD-agreements-evidence.md`,
 `docs/LLD-billing.md` section 17 (BillingPanel boundary only), the five route files under `app/api/contracts` and
@@ -52,17 +52,19 @@ Layout rules:
   `/` (`font-serif font-semibold text-xl tracking-tight`) and `<SimulatedBadge />` on the right. The top bar holds nothing else.
   It is sticky (`sticky top-0 z-10 bg-background`) so it never scrolls away, with `scroll-pt-16` on `<html>` so focused elements are not scrolled under it and the skip link shown fixed above it while focused.
 - Content: `<main id="main" className="mx-auto w-full max-w-[96rem] flex-1 px-4 py-8 sm:px-6 lg:px-10">`. Each page renders its
-  `StepIndicator` first, then one `h1`, then its sections. Section headings use `rule-double`.
+  `StepIndicator` first, then one `h1`, then its sections. The landing page at `/` has no `StepIndicator` and starts with its `h1`. Section headings use `rule-double`.
 - Readable text: long paragraphs inside screens keep a readable line length (`max-w-prose`, about 65ch). Tables, cards
   and the Billing slot use the full container width.
 - Wide screens: content uses multi-column layouts instead of a single narrow column (for example value and quoted
   clause side by side on the agreement review page), while paragraphs still keep a readable line length (`max-w-prose`).
 - Skip link: the first focusable element is "Skip to main content", visually hidden until focused, pointing at `#main`.
 
-`/`, `/agreements/[id]` and `/shipments/[id]` all render inside this shell through `app/layout.tsx`. No page adds its own
+`/`, `/upload`, `/agreements/[id]` and `/shipments/[id]` all render inside this shell through `app/layout.tsx`. No page adds its own
 background or outer container.
 
-`app/page.tsx` is the upload screen (U4, section 5); the create-next-app starter is gone.
+`app/page.tsx` is the landing page (U4b): a server component with a hero linking to `/upload`, "How it works", "Built to
+be checked" and a simulated example. `app/upload/page.tsx` is the upload screen (U4, section 5); the create-next-app
+starter is gone.
 
 ## 3. Step indicator
 
@@ -73,7 +75,8 @@ Steps, always all five visible on every page: 1 Agreement, 2 Approve, 3 Evidence
 
 | Page | `current` |
 |---|---|
-| `/` | 1 |
+| `/` (landing) | none, the page renders no step indicator |
+| `/upload` | 1 |
 | `/agreements/[id]` | 2 (draft and approved) |
 | `/shipments/[id]` | 3 while the shipment status is `APPROVED`, and while loading or on error; 4 once the status is `RATED`, `METERED`, `INVOICED`, `PAID` or `FAILED` |
 
@@ -128,9 +131,9 @@ Messages common to every call:
 | 401, 403 or 503 without an access code | Something went wrong | The `error` string when present, else "The server answered with HTTP {status}. Try again later." |
 | A status the route never returns | Something went wrong | The server answered with HTTP {status}. Try again later. |
 
-## 5. Screen 1: `/` upload agreement
+## 5. Screen 1: `/upload` upload agreement
 
-Files: `app/page.tsx` (server, replaces the starter, renders `<StepIndicator current={1} />`, the `h1` "Upload an
+Files: `app/upload/page.tsx` (server, moved from `app/page.tsx` in U4b, renders `<StepIndicator current={1} />`, the `h1` "Upload an
 agreement" and `<AgreementUpload />`), `components/agreements/agreement-upload.tsx` (client).
 
 ### API call
@@ -307,8 +310,8 @@ null clause, so the UI shows "No clause stored." if one ever arrives.
 
 | Status | Body `error` | Alert title | Shown description |
 |---|---|---|---|
-| 400 | `The id must be a UUID.` | This link is not valid | API message as returned, plus a link "Upload an agreement" to `/` |
-| 404 | `Agreement not found.` | Agreement not found | API message as returned, plus a link "Upload an agreement" to `/` |
+| 400 | `The id must be a UUID.` | This link is not valid | API message as returned, plus a link "Upload an agreement" to `/upload` |
+| 404 | `Agreement not found.` | Agreement not found | API message as returned, plus a link "Upload an agreement" to `/upload` |
 | 409, 413, 422 | Not returned by this route | | Common fallback |
 | 500 | `Internal error.` (also when the stored clauses cannot be read) | Something went wrong | Internal error. Try again later. |
 
@@ -426,8 +429,8 @@ from the GET it already made, sets the step indicator to 4 and mounts the Billin
 
 | Status | Body `error` | Alert title | Shown description |
 |---|---|---|---|
-| 400 | `The id must be a UUID.` | This link is not valid | API message as returned, plus a link "Upload an agreement" to `/` |
-| 404 | `Shipment not found.` | Shipment not found | API message as returned, plus a link "Upload an agreement" to `/` |
+| 400 | `The id must be a UUID.` | This link is not valid | API message as returned, plus a link "Upload an agreement" to `/upload` |
+| 404 | `Shipment not found.` | Shipment not found | API message as returned, plus a link "Upload an agreement" to `/upload` |
 | 409, 413, 422 | Not returned by this route | | Common fallback |
 | 500 | `Internal error.` | Something went wrong | Internal error. Try again later. |
 
@@ -620,7 +623,7 @@ New files:
 | `components/step-indicator.tsx` | Shared | All | Five steps, `current` prop |
 | `components/api-error-alert.tsx` | Shared | All | Destructive `Alert` with title and message |
 | `lib/fetch-api.ts` | Client-safe helper | All | `fetch` wrapper, result kinds (section 4) |
-| `components/agreements/agreement-upload.tsx` | Client | `/` | PDF picker and POST |
+| `components/agreements/agreement-upload.tsx` | Client | `/upload` | PDF picker and POST |
 | `components/agreements/agreement-review.tsx` | Client | `/agreements/[id]` | GET, form state, approve POST |
 | `components/agreements/term-row.tsx` | Client | `/agreements/[id]` | One term: value, badge, clause, inputs |
 | `components/shipments/shipment-view.tsx` | Client | `/shipments/[id]` | GET, step, sections, Billing slot placement |
@@ -632,7 +635,7 @@ New files:
 | `lib/usd-input.ts` + `lib/usd-input.test.ts` | Pure | `/agreements/[id]` | `parseUsdToCents` |
 | `lib/display-amounts.ts` + `lib/display-amounts.test.ts` | Pure | `/agreements/[id]`, `/shipments/[id]` | `formatAmount`, `cartonAmountCents`, `expectedSubtotalCents` |
 
-Pages: `app/page.tsx` (replaced), `app/agreements/[id]/page.tsx` and `app/shipments/[id]/page.tsx` (new).
+Pages: `app/page.tsx` (replaced, the landing page since U4b), `app/upload/page.tsx` (new in U4b), `app/agreements/[id]/page.tsx` and `app/shipments/[id]/page.tsx` (new).
 
 ## 10. Access control
 
@@ -683,7 +686,7 @@ with the title "Access problem" and a description chosen by `code`, not the API 
 A 401, 403 or 503 without one of these codes is a normal error (section 4). Nothing is retried automatically after an
 access problem: a failed POST stays failed until the user clicks again, and its form keeps every value.
 
-This applies to every call: `POST /api/contracts` on `/`, GET and approve on `/agreements/[id]`, the shipment GET and
+This applies to every call: `POST /api/contracts` on `/upload`, GET and approve on `/agreements/[id]`, the shipment GET and
 evidence upload on `/shipments/[id]`. The agreement GET for the clause block on `/shipments/[id]` shows the same text
 inside its own Alert (section 7) and does not hide the results. BillingPanel shows its own access messages.
 
@@ -721,7 +724,7 @@ inside its own Alert (section 7) and does not hide the results. BillingPanel sho
 | Task | Scope | Checks for the human to run |
 |---|---|---|
 | U3 | Shell: `app/layout.tsx`, `components/app-shell.tsx`, `components/step-indicator.tsx`; the `unclear` Badge variant in `components/ui/badge.tsx` and its row in `docs/DESIGN.md` | `npm run lint`, `npx tsc --noEmit`, then open `/` in `npm run dev` |
-| U4 | `/` upload: replace `app/page.tsx`, `agreement-upload.tsx`, `api-error-alert.tsx`, `lib/fetch-api.ts` | lint, tsc, upload a valid PDF, an empty file, a non-PDF and a file over 4 MB |
+| U4 | `/upload` upload (built at `/`, moved to `app/upload/page.tsx` in U4b): replace `app/page.tsx`, `agreement-upload.tsx`, `api-error-alert.tsx`, `lib/fetch-api.ts` | lint, tsc, upload a valid PDF, an empty file, a non-PDF and a file over 4 MB |
 | U5 | `/agreements/[id]`: page, `agreement-review.tsx`, `term-row.tsx` (tilt radios), `lib/usd-input.ts` with tests | lint, tsc, `npx vitest run`, approve once, approve again (409), non-USD (400 inline) |
 | U6 | `/shipments/[id]`: page, `shipment-view.tsx`, evidence, results, `agreement-clause.tsx`, `lib/display-amounts.ts` with tests, Billing slot | lint, tsc, `npx vitest run`, upload a CSV with a bad row, reload, upload again (409) |
 

@@ -304,7 +304,7 @@ function ReviewSkeleton() {
 function UploadLink() {
   return (
     <p>
-      <Link href="/" className="underline underline-offset-4">
+      <Link href="/upload" className="underline underline-offset-4">
         Upload an agreement
       </Link>
     </p>
