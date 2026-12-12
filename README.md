@@ -31,6 +31,19 @@ Use the files in [`samples/`](samples/):
 
 Upload the agreement, approve the terms, upload the CSV, then in **Billing**: save a card (Stripe test card `4242 4242 4242 4242`, any future expiry, any CVC), send usage, confirm usage totals, close the period (**$25.00**), and collect payment. Dates on the Stripe invoice are simulated time from a Stripe Test Clock.
 
+## Screenshots
+
+From the deployed app (Stripe sandbox, synthetic data). Narrow layout, as captured.
+
+| | |
+|---|---|
+| **1. Landing page** | **2. Review: 2 of 5 terms verified, 3 need a person** |
+| ![Landing page](docs/screenshots/01-landing.jpg) | ![Agreement review summary](docs/screenshots/02-agreement-review-summary.jpg) |
+| **3. Unclear term: a person enters the value. "Use this clause" copies the sentence only** | **4. Paid shipment: every step complete** |
+| ![Human input and Use this clause](docs/screenshots/03-human-input-and-use-this-clause.jpg) | ![Shipment with all steps complete](docs/screenshots/04-shipment-all-steps-complete.jpg) |
+| **5. Results: 5 full, 2 reduced, 1 held for review. Subtotal $25.00** | **6. Billing: paid after a verified webhook** |
+| ![Results and expected subtotal](docs/screenshots/05-results-and-expected-subtotal.jpg) | ![Billing paid](docs/screenshots/06-billing-paid-verified-webhook.jpg) |
+
 ## How we use Stripe
 
 - **Billing Meters and Meter Events:** one meter per rate, one event per billable carton. The rated line's ID is the event identifier, so a retry can't double-bill.
