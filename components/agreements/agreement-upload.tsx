@@ -178,7 +178,7 @@ function AgreementUpload() {
             aria-describedby={describedBy}
             disabled={busy}
             onChange={handleFileChange}
-            className="sm:max-w-xl"
+            className="min-h-11 py-2 sm:max-w-xl"
           />
           {fieldError ? (
             <p id={errorId} className="text-sm text-destructive">
@@ -186,10 +186,17 @@ function AgreementUpload() {
             </p>
           ) : null}
           {file ? (
-            <p className="font-mono text-sm tabular-nums wrap-anywhere">
-              {file.name} ({megabytes.format(file.size / BYTES_PER_MB)} MB)
+            <p className="flex flex-wrap gap-x-2 border-l-2 border-brass pl-3 text-sm">
+              <span className="text-ink-muted">Selected file</span>
+              <span className="font-mono tabular-nums wrap-anywhere">
+                {file.name} ({megabytes.format(file.size / BYTES_PER_MB)} MB)
+              </span>
             </p>
-          ) : null}
+          ) : (
+            <p className="text-sm text-ink-muted">
+              No file selected yet. Nothing is sent until you choose Read agreement.
+            </p>
+          )}
           {failure ? (
             <div className="mt-2">
               <ApiErrorAlert
