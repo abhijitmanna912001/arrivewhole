@@ -1,6 +1,6 @@
 # LLD: UI (screens for FR1 to FR4, and the Billing slot), proposed
 
-Status: proposed for task U2. U3 (shell, step indicator, unclear badge) and U4 (upload screen, `lib/fetch-api.ts`, `ApiErrorAlert`) are built; U5 and U6 are not. Where this file and the code differ, the code wins.
+Status: proposed for task U2. U3 (shell, step indicator, unclear badge), U4 (upload screen, `lib/fetch-api.ts`, `ApiErrorAlert`) and U5 (review and approve screen, `lib/usd-input.ts`, `formatAmount` in `lib/display-amounts.ts`) are built; U6 is not. Where this file and the code differ, the code wins.
 
 Sources: `AGENTS.md`, `docs/PRD.md`, `docs/ARCHITECTURE.md`, `docs/DESIGN.md`, `docs/LLD-agreements-evidence.md`,
 `docs/LLD-billing.md` section 17 (BillingPanel boundary only), the five route files under `app/api/contracts` and
