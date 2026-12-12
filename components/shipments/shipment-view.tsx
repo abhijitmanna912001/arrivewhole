@@ -150,6 +150,46 @@ function ShipmentSummary({ view }: { view: ShipmentViewType }) {
   )
 }
 
+// In-page links to the sections below. A section that has nothing to show yet
+// (Results and Billing before the evidence is rated) is listed as text, not as
+// a link. The headings carry scroll-mt so the sticky top bar never covers
+// them, and tabIndex -1 so following a link moves keyboard focus there.
+const SECTION_LINK =
+  "inline-flex min-h-11 items-center underline underline-offset-4 sm:min-h-8"
+const SECTION_HEADING = "scroll-mt-20 outline-none"
+
+function SectionNav({ rated }: { rated: boolean }) {
+  const later = [
+    { id: "results-heading", label: "Results" },
+    { id: "billing-heading", label: "Billing" },
+  ]
+  return (
+    <nav aria-label="Shipment sections" className="-my-4">
+      <ul className="flex flex-wrap items-center gap-x-6 gap-y-1">
+        <li>
+          <a href="#evidence-heading" className={SECTION_LINK}>
+            Evidence
+          </a>
+        </li>
+        {later.map(({ id, label }) => (
+          <li key={id}>
+            {rated ? (
+              <a href={`#${id}`} className={SECTION_LINK}>
+                {label}
+              </a>
+            ) : (
+              <span className="inline-flex min-h-11 items-center text-ink-muted sm:min-h-8">
+                {label}
+                <span className="ml-1 text-sm">(after the evidence is rated)</span>
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    </nav>
+  )
+}
+
 type Props = {
   shipmentId: string
   billingSlot: ReactNode
@@ -254,10 +294,15 @@ function ShipmentView({ shipmentId, billingSlot }: Props) {
       {load.kind === "loaded" ? (
         <div className="flex flex-col gap-10">
           <ShipmentSummary view={load.view} />
+          <SectionNav rated={rated} />
 
           <section aria-labelledby="evidence-heading" className="flex flex-col gap-5">
             <div className="flex flex-wrap items-center gap-3">
-              <h2 id="evidence-heading" className="rule-double flex-1 text-xl">
+              <h2
+                id="evidence-heading"
+                tabIndex={-1}
+                className={`rule-double flex-1 text-xl ${SECTION_HEADING}`}
+              >
                 Evidence
               </h2>
               <SimulatedBadge />
@@ -292,7 +337,11 @@ function ShipmentView({ shipmentId, billingSlot }: Props) {
             className="flex flex-col gap-6"
           >
             <div className="flex flex-wrap items-center gap-3">
-              <h2 id="results-heading" className="rule-double flex-1 text-xl">
+              <h2
+                id="results-heading"
+                tabIndex={-1}
+                className={`rule-double flex-1 text-xl ${SECTION_HEADING}`}
+              >
                 Results
               </h2>
               <SimulatedBadge />
@@ -330,7 +379,11 @@ function ShipmentView({ shipmentId, billingSlot }: Props) {
           </section>
 
           <section aria-labelledby="billing-heading" className="flex flex-col gap-5">
-            <h2 id="billing-heading" className="rule-double text-xl">
+            <h2
+              id="billing-heading"
+              tabIndex={-1}
+              className={`rule-double text-xl ${SECTION_HEADING}`}
+            >
               Billing
             </h2>
             {rated ? billingSlot : <p>Billing starts after the evidence is rated.</p>}
